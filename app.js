@@ -353,7 +353,7 @@
   }
 
   function loginScreen() {
-    return '<div class="login"><img src="icons/maskable-192.png" alt=""><h1>April\'s Binder</h1>' +
+    return '<div class="login"><img src="icons/april-v2/binder-192.png" alt=""><h1>April\'s Binder</h1>' +
       '<form data-form="login"><label for="li-email">Email</label><input id="li-email" type="email" autocomplete="username" autocapitalize="none" value="' + esc(S.login.email) + '" data-bind="login.email">' +
       '<label for="li-pass">Password</label><input id="li-pass" type="password" autocomplete="current-password" data-bind="login.password">' +
       (S.login.err ? '<div class="err" role="alert">' + esc(S.login.err) + '</div>' : '') +
@@ -361,7 +361,7 @@
   }
 
   function notMember() {
-    return '<div class="login"><img src="icons/maskable-192.png" alt=""><h1>April\'s Binder</h1><p>This login is not set up for the binder.</p><button class="btn" data-act="signout">Sign out</button></div>';
+    return '<div class="login"><img src="icons/april-v2/binder-192.png" alt=""><h1>April\'s Binder</h1><p>This login is not set up for the binder.</p><button class="btn" data-act="signout">Sign out</button></div>';
   }
 
   function aprilNav() {
@@ -714,7 +714,7 @@
   function render() {
     const root = document.getElementById('app'); if (!root) return;
     let html;
-    if (S.screen === 'loading') html = '<div class="boot"><img src="icons/maskable-192.png" alt=""><p>Opening your binder</p></div>';
+    if (S.screen === 'loading') html = '<div class="boot"><img src="icons/april-v2/binder-192.png" alt=""><p>Opening your binder</p></div>';
     else if (S.screen === 'login') html = shell(loginScreen());
     else if (!S.me) html = shell(notMember());
     else if (isAdmin() && !showAprilView()) html = shell(dashScreen());

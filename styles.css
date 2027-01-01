@@ -7,7 +7,7 @@ button{cursor:pointer}
 button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #16264A;outline-offset:2px}
 #app{height:100%}
 .boot,.login{min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center}
-.boot img,.login img{width:112px;height:112px;border-radius:26px;box-shadow:0 10px 24px rgba(156,43,91,.25)}
+.boot img,.login img{width:112px;height:112px;background:transparent;filter:drop-shadow(0 10px 14px rgba(156,43,91,.28))}
 .login h1{margin:6px 0 4px;font-size:28px}
 .login form{width:100%;max-width:320px;display:flex;flex-direction:column;gap:8px;text-align:left}
 .login label,.binder label,.lab{font-size:14px;font-weight:800;margin-top:6px}
