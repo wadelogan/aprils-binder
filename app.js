@@ -86,12 +86,13 @@
     const by = {}; envs.forEach((v) => { by[v.id] = v; });
     // What each envelope needs right now, in the order money should go.
     const needs = [];
-    if (by.everyday) needs.push({ id: 'everyday', need: Math.max(0, r2(by.everyday.plan - by.everyday.stuffedWeek)) });
+    // Monthly envelopes fill for the whole month unless the dashboard switch is set to one week at a time.
+    const byWeek = data.settings.fill_mode === 'week';
+    const monthNeed = (v) => Math.max(0, r2(byWeek ? Math.min(v.plan * 12 / 52 - v.stuffedWeek, v.plan - v.stuffedMonth) : v.plan - v.stuffedMonth));
+    if (by.everyday) needs.push({ id: 'everyday', need: by.everyday.period === 'week' ? Math.max(0, r2(by.everyday.plan - by.everyday.stuffedWeek)) : monthNeed(by.everyday) });
     const billsSoon = by.bills ? Math.max(0, r2(dueSoon - Math.max(0, by.bills.left))) : 0;
     if (by.bills) needs.push({ id: 'bills', need: billsSoon });
-    // Family and Extras fill for the whole month unless the dashboard switch is set to one week at a time.
-    const byWeek = data.settings.fill_mode === 'week';
-    ['family', 'extras'].forEach((id) => { const v = by[id]; if (v) needs.push({ id: id, need: Math.max(0, r2(byWeek ? Math.min(v.plan * 12 / 52 - v.stuffedWeek, v.plan - v.stuffedMonth) : v.plan - v.stuffedMonth)) }); });
+    ['family', 'extras'].forEach((id) => { const v = by[id]; if (v) needs.push({ id: id, need: monthNeed(v) }); });
     const weekNeed = r2(needs.reduce((s, n) => s + n.need, 0));
     if (by.bills) needs.push({ id: 'bills', need: Math.max(0, r2(unpaidAll - Math.max(0, by.bills.left) - billsSoon)), later: true });
     // Split what is ready to stuff across those needs.
@@ -464,7 +465,7 @@
       '<div class="head"><div><div class="small">' + esc(monthName(c.tz)) + '</div><h1>Hi ' + esc(isAdmin() ? ((S.data.profiles.find((p) => p.role === 'april') || {}).display_name || 'there') : S.me.display_name) + '</h1></div><button class="pill iconpill" data-act="themes" aria-expanded="' + S.showThemes + '" aria-label="Themes" title="Themes"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.8-.9 1.8-1.8 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-1 .8-1.8 1.8-1.8H17a4 4 0 0 0 4-4c0-4.4-4-8-9-8z"/><circle cx="7.5" cy="11.5" r="1.1" fill="currentColor"/><circle cx="10" cy="7.5" r="1.1" fill="currentColor"/><circle cx="14.5" cy="7.5" r="1.1" fill="currentColor"/><circle cx="17" cy="11" r="1.1" fill="currentColor"/></svg></button></div>' +
       (S.showThemes ? '<div class="card themes">' + THEMES.map((t, i) => '<button class="themebtn' + (S.theme === i ? ' on' : '') + '" data-act="theme" data-id="' + i + '" aria-pressed="' + (S.theme === i) + '"><span class="sw" style="background:linear-gradient(135deg,' + t.main + ' 50%,' + t.accent + ' 50%)"></span>' + t.name + '</button>').join('') + '</div>' : '') +
       (S.flash ? '<div class="flash" role="status">' + esc(S.flash) + '</div>' : '') +
-      (ev ? '<div class="hero"><div class="small strong">Left in Everyday this week</div><div class="huge' + (ev.left < 0 ? ' red' : '') + '">' + leftText(ev.left) + '</div><div class="small">' + P(ev.spent) + ' spent this week. Bills have their own envelope.</div></div>' : '') + stuffCard() +
+      (ev ? '<div class="hero"><div class="small strong">Left in Everyday ' + (ev.period === 'week' ? 'this week' : 'this month') + '</div><div class="huge' + (ev.left < 0 ? ' red' : '') + '">' + leftText(ev.left) + '</div><div class="small">' + P(ev.spent) + ' spent ' + (ev.period === 'week' ? 'this week' : 'this month') + '. Bills have their own envelope.</div></div>' : '') + stuffCard() +
       '<h2>My binder</h2>' + c.envs.map(envRow).join('') + jar() +
       '<div class="card"><h2>Where the money sits</h2>' + c.accounts.map((a) => '<div class="line"><span>' + esc(a.name) + '</span><b>' + P(a.balance) + '</b></div>').join('') + '<div class="small">Envelopes are labels on this money. Spending from an envelope also takes it out of the account you paid from.</div></div>' +
       (fromAdmin.length ? '<div class="card soft"><h2>From ' + esc(adminName()) + '</h2>' + fromAdmin.map((l) => '<div class="line"><span>' + esc(l.text) + '</span><span class="small nowrap">' + esc(when(l.at, c.tz)) + '</span></div>').join('') + '</div>' : '') +
@@ -597,6 +598,7 @@
   }
 
   // ---------- the dashboard ----------
+  function fillNames() { const n = S.c.envs.filter((v) => v.period === 'month' && v.id !== 'bills').map((v) => v.name); return n.length > 1 ? n.slice(0, -1).join(', ') + ' and ' + n[n.length - 1] : (n[0] || 'The monthly envelopes'); }
   function decided(title, sees, undo) { S.done.unshift({ title: title, sees: sees, undo: undo }); S.done = S.done.slice(0, 6); }
   const aprilName = () => (S.data.profiles.find((p) => p.role === 'april') || {}).display_name || 'April';
   const short = (n) => { const a = Math.abs(n); return (n < 0 ? '-' : '') + '₱' + (a >= 1000 ? (a / 1000).toFixed(a >= 100000 ? 0 : 1).replace(/\.0$/, '') + 'k' : Math.round(a)); };
@@ -672,7 +674,7 @@
       (S.send.err ? '<div class="err" role="alert">' + esc(S.send.err) + '</div>' : '') +
       '<div class="line top"><span class="rsub">' + (S.confirmReset ? 'This clears every stuffing record so the money can be stuffed again. Spending stays. Are you sure?' : 'Your tools. Reset stuffing lets the money be stuffed again.') + '</span><span class="dacts">' + (S.confirmReset ? '<button class="dbtn primary" data-act="reset-stuff"' + (S.busy ? ' disabled' : '') + '>Yes, reset stuffing</button><button class="dbtn" data-act="reset-cancel">Cancel</button>' : '<button class="dbtn" data-act="reset-ask">Reset stuffing</button>') + '<button class="dbtn" data-act="undo-send"' + (S.busy ? ' disabled' : '') + '>Undo last send</button></span></div></section>';
     const fillWeek = S.data.settings.fill_mode === 'week';
-    const fillSwitch = '<div class="fillbox"><div class="rsub"><b>How Family and Extras fill.</b> ' + (fillWeek ? 'One week\'s share each Monday, until the month\'s plan is reached.' : 'The whole month at once, as soon as the money is there.') + ' Everyday always fills weekly.</div><div class="seg" role="group" aria-label="How Family and Extras fill"><button class="' + (fillWeek ? '' : 'on') + '" data-act="fill-mode" data-id="month" aria-pressed="' + !fillWeek + '"' + (S.busy ? ' disabled' : '') + '>Monthly</button><button class="' + (fillWeek ? 'on' : '') + '" data-act="fill-mode" data-id="week" aria-pressed="' + fillWeek + '"' + (S.busy ? ' disabled' : '') + '>Weekly</button></div></div>';
+    const fillSwitch = '<div class="fillbox"><div class="rsub"><b>How ' + esc(fillNames()) + ' fill.</b> ' + (fillWeek ? 'One week\'s share each Monday, until the month\'s plan is reached.' : 'The whole month at once, as soon as the money is there.') + (S.c.envs.some((v) => v.period === 'week') ? ' ' + esc(S.c.envs.filter((v) => v.period === 'week').map((v) => v.name).join(' and ')) + ' always fills weekly.' : '') + '</div><div class="seg" role="group" aria-label="How the monthly envelopes fill"><button class="' + (fillWeek ? '' : 'on') + '" data-act="fill-mode" data-id="month" aria-pressed="' + !fillWeek + '"' + (S.busy ? ' disabled' : '') + '>Monthly</button><button class="' + (fillWeek ? 'on' : '') + '" data-act="fill-mode" data-id="week" aria-pressed="' + fillWeek + '"' + (S.busy ? ' disabled' : '') + '>Weekly</button></div></div>';
     const pe = S.planEdit;
     const lanes = envOpts.map((v) => { const cap = v.plan + v.moved; const scale = Math.max(cap, v.spent, 1); const within = Math.min(v.spent, cap) / scale * 100; const over = Math.max(0, v.spent - cap) / scale * 100; const per = v.period === 'week' ? 'week' : 'month';
       const edit = pe && pe.id === v.id ? '<div class="sendform"><label for="plan-in">New plan for ' + esc(v.name) + ', each ' + per + '</label><input id="plan-in" type="number" inputmode="decimal" value="' + esc(pe.value) + '" data-bind="planEdit.value"><button class="dbtn primary" data-act="plan-save"' + (S.busy ? ' disabled' : '') + '>Save</button><button class="dbtn" data-act="plan-cancel">Cancel</button></div>' + (pe.err ? '<div class="err" role="alert">' + esc(pe.err) + '</div>' : '') + '<div class="rsub">' + esc(aprilName()) + ' is told. It changes what she can stuff from now on.</div>' : '';
@@ -810,7 +812,7 @@
     'fill-mode'(el) {
       const to = el.dataset.id === 'week' ? 'week' : 'month'; const was = S.data.settings.fill_mode === 'week' ? 'week' : 'month'; if (to === was) return;
       run(async () => {
-        const sees = to === 'week' ? 'Family and Extras now fill one week at a time.' : 'Family and Extras now fill for the whole month at once.';
+        const sees = fillNames() + (to === 'week' ? ' now fill one week at a time.' : ' now fill for the whole month at once.');
         await S.api.setSetting('fill_mode', to); await S.api.addLog({ text: sees }); await refresh();
         decided(sees.replace(/\.$/, ''), sees, async () => { await S.api.setSetting('fill_mode', was); });
       });
