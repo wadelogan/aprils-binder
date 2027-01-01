@@ -200,6 +200,40 @@
   }
 
   // A pretend database with made up numbers, used by ?demo=april and ?demo=daddy. Nothing is saved.
+  // A database that lives in memory only. The demo and practice mode both use it, so nothing in them is ever saved.
+  function memoryStore(db, me, id) {
+    const clone = (x) => JSON.parse(JSON.stringify(x));
+    const mk = (o) => Object.assign({ id: id(), created_at: new Date().toISOString(), created_by: me, occurred_at: new Date().toISOString(), note: '', unsure: false, voided: false, edit_note: '', envelope: null, from_envelope: null, to_envelope: null, account: null, to_account: null, from_account: null, bill_id: null, event_id: null }, o);
+    const ops = {
+      async addEntry(row) { if (row.id && db.entries.some((x) => x.id === row.id)) throw new Error('duplicate key value violates unique constraint'); const e = mk(row); db.entries.unshift(e); return clone(e); },
+      async updateEntry(i, patch) { const e = db.entries.find((x) => x.id === i); Object.assign(e, patch); return clone(e); },
+      async addRequest(row) { const r = Object.assign({ id: id(), created_at: new Date().toISOString(), created_by: me, status: 'open', payload: {}, answer_note: '' }, row); db.requests.unshift(r); return clone(r); },
+      async updateRequest(i, patch) { const r = db.requests.find((x) => x.id === i); Object.assign(r, patch); return clone(r); },
+      async addLog(row) { const l = Object.assign({ id: id(), at: new Date().toISOString(), by: me }, row); db.log.unshift(l); return clone(l); },
+      async addEvent(row) { const e = Object.assign({ id: id(), created_at: new Date().toISOString(), created_by: me, status: 'asked', approved: null, answer_note: '' }, row); db.events.unshift(e); return clone(e); },
+      async updateEvent(i, patch) { const e = db.events.find((x) => x.id === i); Object.assign(e, patch); return clone(e); },
+      async addCheck() { db.checks.unshift({ id: id(), created_at: new Date().toISOString() }); return {}; },
+      async updateEnvelope(i, patch) { const v = db.envelopes.find((x) => x.id === i); Object.assign(v, patch); return clone(v); },
+      async setSetting(key, value) { db.settings[key] = value; return {}; },
+      async upsertSends(rows) { rows.forEach((r) => { const old = db.sends.find((x) => x.source_id === r.source_id); if (old) Object.assign(old, r); else db.sends.push(Object.assign({ id: id() }, r)); }); return rows; }
+    };
+    return { mk: mk, ops: ops, loadAll: async () => clone(db) };
+  }
+
+  // Practice mode: signs in for real, copies your numbers once, then keeps every change in memory.
+  function practiceApi(real) {
+    let mem = null, user = null, seq = 0; const id = () => '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0');
+    const api = {
+      demo: true, practice: true,
+      async session() { user = await real.session(); return user; },
+      async signIn(e, p) { user = await real.signIn(e, p); return user; },
+      async signOut() { mem = null; return real.signOut(); },
+      async loadAll() { if (!mem) mem = memoryStore(JSON.parse(JSON.stringify(await real.loadAll())), user.id, id); return mem.loadAll(); }
+    };
+    ['addEntry', 'updateEntry', 'addRequest', 'updateRequest', 'addLog', 'addEvent', 'updateEvent', 'addCheck', 'updateEnvelope', 'setSetting', 'upsertSends'].forEach((k) => { api[k] = function () { return mem.ops[k].apply(null, arguments); }; });
+    return api;
+  }
+
   function demoApi(role) {
     let seq = 0; const id = () => 'demo-' + (++seq);
     const me = role === 'daddy' ? 'u-admin' : 'u-april';
@@ -214,32 +248,23 @@
       sends: [{ id: 's1', source_id: 'R1', sent_at: ago(24 * 40), usd: 300, php: 17000, status: 'delivered', raw: { Recipient: 'Alex' } }, { id: 's2', source_id: 'R2', sent_at: ago(24 * 75), usd: 900, php: 52000, status: 'delivered', raw: { Recipient: 'Alex' } }, { id: 's3', source_id: 'R3', sent_at: ago(24 * 76), usd: 50, php: 2900, status: 'canceled', raw: { Recipient: 'Alex' } }],
       history: [['2026-09-01', 'Needs', 21000], ['2026-09-01', 'Wants', 9000], ['2026-10-01', 'Needs', 20000], ['2026-10-01', 'Extra', 31000], ['2026-11-01', 'Needs', 22000], ['2026-11-01', 'Wants', 12000], ['2026-11-01', 'Cash-In', 5000]].map((h) => ({ month: h[0], category: h[1], amount: h[2], account: 'CHK', note: 'Sample' }))
     };
-    const mk = (o) => Object.assign({ id: id(), created_at: new Date().toISOString(), created_by: me, occurred_at: new Date().toISOString(), note: '', unsure: false, voided: false, edit_note: '', envelope: null, from_envelope: null, to_envelope: null, account: null, to_account: null, from_account: null, bill_id: null, event_id: null }, o);
+    const mem = memoryStore(db, me, id); const mk = mem.mk;
     db.entries.push(mk({ kind: 'expense', amount: 450, note: 'Groceries', envelope: 'everyday', account: 'bank', created_by: 'u-april', occurred_at: ago(5) }));
     db.entries.push(mk({ kind: 'expense', amount: 1200, note: 'Cabinet', envelope: 'everyday', account: 'bank', unsure: true, created_by: 'u-april', occurred_at: ago(20) }));
     db.requests.push({ id: id(), created_at: ago(3), created_by: 'u-april', kind: 'extra', title: 'Dance class', amount: 1200, payload: {}, status: 'open', answer_note: '' });
-    const clone = (x) => JSON.parse(JSON.stringify(x));
     const gone = () => typeof window !== 'undefined' && window.BINDER_TEST_OFFLINE;
     const guard = (api) => { Object.keys(api).forEach((k) => { const fn = api[k]; if (typeof fn === 'function' && k !== 'signOut') api[k] = async function () { if (gone()) throw new Error('TypeError: Failed to fetch'); return fn.apply(api, arguments); }; }); return api; };
-    return guard({
+    return guard(Object.assign({
       demo: true,
       async session() { return { id: me, email: role + '@demo' }; },
       async signIn() { return { id: me }; },
       async signOut() {},
-      async loadAll() { return clone(db); },
-      async addEntry(row) { if (row.id && db.entries.some((x) => x.id === row.id)) throw new Error('duplicate key value violates unique constraint'); const e = mk(row); db.entries.unshift(e); return clone(e); },
-      async updateEntry(i, patch) { const e = db.entries.find((x) => x.id === i); Object.assign(e, patch); return clone(e); },
-      async addRequest(row) { const r = Object.assign({ id: id(), created_at: new Date().toISOString(), created_by: me, status: 'open', payload: {}, answer_note: '' }, row); db.requests.unshift(r); return clone(r); },
-      async updateRequest(i, patch) { const r = db.requests.find((x) => x.id === i); Object.assign(r, patch); return clone(r); },
-      async addLog(row) { const l = Object.assign({ id: id(), at: new Date().toISOString(), by: me }, row); db.log.unshift(l); return clone(l); },
-      async addEvent(row) { const e = Object.assign({ id: id(), created_at: new Date().toISOString(), created_by: me, status: 'asked', approved: null, answer_note: '' }, row); db.events.unshift(e); return clone(e); },
-      async updateEvent(i, patch) { const e = db.events.find((x) => x.id === i); Object.assign(e, patch); return clone(e); },
-      async addCheck() { db.checks.unshift({ id: id(), created_at: new Date().toISOString() }); return {}; },
-      async updateEnvelope(i, patch) { const v = db.envelopes.find((x) => x.id === i); Object.assign(v, patch); return clone(v); },
-      async setSetting(key, value) { db.settings[key] = value; return {}; },
-      async upsertSends(rows) { rows.forEach((r) => { const old = db.sends.find((x) => x.source_id === r.source_id); if (old) Object.assign(old, r); else db.sends.push(Object.assign({ id: id() }, r)); }); return rows; }
-    });
+      loadAll: mem.loadAll
+    }, mem.ops));
   }
+
+  // The preview copy of the app lives in its own folder and always runs in practice mode.
+  const PREVIEW = typeof window !== 'undefined' && /\/preview\//.test(window.location.pathname);
 
   // ---------- state ----------
   const S = {
@@ -280,7 +305,7 @@
   const uuid = () => (window.crypto && window.crypto.randomUUID) ? window.crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); });
   const readJson = (k, d) => { try { const v = JSON.parse(store.get(k) || 'null'); return v === null ? d : v; } catch (e) { return d; } };
   const outboxAll = () => readJson('binder-outbox', []);
-  const outbox = () => outboxAll().filter((x) => S.user && x.user === S.user.id);
+  const outbox = () => (S.api && S.api.practice ? [] : outboxAll().filter((x) => S.user && x.user === S.user.id));
   const outboxDrop = (id) => store.set('binder-outbox', JSON.stringify(outboxAll().filter((x) => x.row.id !== id)));
   const outboxPatch = (id, patch) => store.set('binder-outbox', JSON.stringify(outboxAll().map((x) => (x.row.id === id ? Object.assign({}, x, patch) : x))));
   function outboxAdd(row) { const q = outboxAll(); q.push({ user: S.user.id, row: row, failed: '' }); store.set('binder-outbox', JSON.stringify(q)); }
@@ -302,11 +327,11 @@
     try {
       if (!S.api) throw new Error('Failed to fetch');
       data = await S.api.loadAll(); S.offline = false;
-      store.set('binder-data-' + S.user.id, JSON.stringify(Object.assign({}, data, { history: [], sends: (data.sends || []).slice(0, 40) })));
+      if (!S.api.practice) store.set('binder-data-' + S.user.id, JSON.stringify(Object.assign({}, data, { history: [], sends: (data.sends || []).slice(0, 40) })));
       store.set('binder-last-user', JSON.stringify({ id: S.user.id, email: S.user.email || '' }));
     } catch (e) {
       if (!isNet(e)) throw e;
-      data = readJson('binder-data-' + S.user.id, null); if (!data) throw e;
+      data = S.api && S.api.practice ? null : readJson('binder-data-' + S.user.id, null); if (!data) throw e;
       S.offline = true;
     }
     S.data = withOutbox(data); settle();
@@ -314,7 +339,7 @@
 
   // Sends whatever is waiting. Each expense carries its own id, so one that already arrived is never added twice.
   async function flush() {
-    if (!S.api || !S.user || S.flushing) return 0;
+    if (!S.api || S.api.practice || !S.user || S.flushing) return 0;
     const q = outbox().filter((x) => !x.failed); if (!q.length) return 0;
     S.flushing = true; let sent = 0;
     try {
@@ -366,7 +391,7 @@
     const t = THEMES[S.theme] || THEMES[0];
     const vars = isAdmin() && !showAprilView() ? '' : ['ground', 'main', 'soft', 'accent', 'strong', 'deep', 'line'].map((k) => '--' + k + ':' + t[k]).join(';');
     return '<div class="' + (isAdmin() && !showAprilView() ? 'dash' : 'binder') + '" style="' + vars + '">' +
-      (S.api && S.api.demo ? '<div class="demo">Demo with made up numbers. Nothing is saved.</div>' : '') +
+      (S.api && S.api.practice ? '<div class="demo practice"><span>' + (PREVIEW ? 'Preview of the next version, in practice mode.' : 'Practice mode.') + ' This is a copy of your numbers. Nothing you do here is saved, and ' + esc(S.data ? aprilName() : 'April') + ' never sees it. Reload to start over.</span><a href="./">' + (PREVIEW ? 'Go to the live app' : 'Leave practice mode') + '</a></div>' : (S.api && S.api.demo ? '<div class="demo">Demo with made up numbers. Nothing is saved.</div>' : '')) +
       (isAdmin() && showAprilView() ? '<div class="viewbar"><span>You are looking at the binder view.</span><button data-act="view" data-id="dash">Back to my dashboard</button></div>' : '') +
       offlineBar() +
       (S.error ? '<div class="err" role="alert">' + esc(S.error) + '</div>' : '') +
@@ -763,7 +788,7 @@
     }
 
     const recent = c.live.slice(0, 25).map((e) => '<tr><td>' + esc(when(e.occurred_at, tz)) + '</td><td>' + esc(e.kind === 'env_move' ? envName(e.from_envelope) + ' to ' + envName(e.to_envelope) : (e.kind === 'stuff' ? 'Stuffed ' + envName(e.envelope) : (e.kind === 'send' ? 'Send logged' : (e.kind === 'transfer' ? 'Transfer, ' + acctName(e.from_account) + ' to ' + acctName(e.to_account) : (e.note || 'No note'))))) + (e.edit_note ? '<div class="rsub">' + esc(e.edit_note) + '</div>' : '') + '</td><td class="r">' + P(e.amount) + '</td><td>' + (e.kind === 'expense' ? '<label class="sr" for="mv-' + e.id + '">Envelope</label><select id="mv-' + e.id + '" data-change="move-entry" data-id="' + e.id + '">' + c.envs.filter((v) => v.period !== 'event' || e.envelope === v.id).map((v) => '<option value="' + v.id + '"' + (e.envelope === v.id ? ' selected' : '') + '>' + esc(v.name) + '</option>').join('') + '</select>' : (e.kind === 'env_move' ? 'Move' : '')) + '</td><td>' + esc(acctName(e.account || e.to_account)) + '</td></tr>').join('');
-    return '<div class="dwrap"><header class="dhead"><div><div class="brand">April\'s Binder</div><h1>' + esc(S.me.display_name) + '\'s dashboard</h1><div class="rsub">' + esc(now.toLocaleDateString('en-US', { timeZone: tz, weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })) + ', ' + esc(aprilName()) + '\'s date</div></div><div class="dacts"><button class="dbtn" data-act="view" data-id="april">See the binder view</button><button class="dbtn" data-act="reload">Refresh</button><button class="dbtn" data-act="signout">Sign out</button></div></header>' +
+    return '<div class="dwrap"><header class="dhead"><div><div class="brand">April\'s Binder</div><h1>' + esc(S.me.display_name) + '\'s dashboard</h1><div class="rsub">' + esc(now.toLocaleDateString('en-US', { timeZone: tz, weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })) + ', ' + esc(aprilName()) + '\'s date</div></div><div class="dacts">' + (S.api.demo ? '' : '<a class="dbtn alink" href="?practice">Practice mode</a>') + '<button class="dbtn" data-act="view" data-id="april">See the binder view</button><button class="dbtn" data-act="reload">Refresh</button><button class="dbtn" data-act="signout">Sign out</button></div></header>' +
       hero + attention +
       '<section class="dcard"><div class="line"><h2>Review</h2><b class="amber">' + (items.length ? items.length + (items.length === 1 ? ' item open' : ' items open') : 'All clear') + '</b></div>' + (items.length ? '<div class="rgrid">' + items.join('') + '</div>' : '<div class="rsub">Nothing needs you right now.</div>') + doneBlock + '</section>' +
       sendCard + '<div class="dgrid"><section class="dcard"><h2>Plan against actual</h2>' + fillSwitch + lanes + (act && evEnv ? '<div class="lane"><div class="line"><b>Event: ' + esc(act.name) + '</b><span>' + esc(act.status) + '</span></div><div class="rsub">' + (act.status === 'stuffed' ? leftText(evEnv.left) + ' of ' + P(act.approved) : 'Asked ' + P(act.asked)) + '</div>' + (act.status === 'stuffed' ? '<div class="ropts"><button class="dbtn" data-act="ev-close" data-id="' + act.id + '">Close this event</button></div>' : '') + '</div>' : '') + '</section>' +
@@ -973,7 +998,7 @@
         let waiting = false;
         if (S.offline && navigator.onLine === false) waiting = true;
         else { try { await S.api.addEntry(row); } catch (e) { if (!isNet(e) && S.api) throw e; waiting = true; } }
-        if (waiting) { outboxAdd(row); S.offline = true; applyLocal(); } else await refresh();
+        if (waiting && S.api && S.api.practice) throw new Error('Failed to fetch'); if (waiting) { outboxAdd(row); S.offline = true; applyLocal(); } else await refresh();
         S.flash = P(v) + (a.unsure ? ' saved. ' + adminName() + ' will sort the envelope. It sits in Everyday for now.' : ' spent from ' + envName(env) + '.') + (waiting ? ' It will send when you are back online.' : '');
         S.add = { amount: '', note: '', envelope: 'everyday', touched: false, unsure: false, account: 'bank', more: false, err: '' };
         S.tab = 'home';
@@ -1100,10 +1125,10 @@
 
   async function start() {
     wire();
-    const q = new URLSearchParams(window.location.search); const demo = q.get('demo');
+    const q = new URLSearchParams(window.location.search); const demo = q.get('demo'); const practice = PREVIEW || q.has('practice');
     const t = parseInt(store.get('binder-theme') || '0', 10); S.theme = t >= 0 && t < THEMES.length ? t : 0; S.sound = store.get('binder-sound') !== '0';
     let lost = false;
-    try { S.api = demo ? demoApi(demo === 'daddy' ? 'daddy' : 'april') : realApi(window.BINDER_CONFIG); } catch (e) { S.api = null; lost = true; }
+    try { S.api = demo ? demoApi(demo === 'daddy' ? 'daddy' : 'april') : (practice ? practiceApi(realApi(window.BINDER_CONFIG)) : realApi(window.BINDER_CONFIG)); } catch (e) { S.api = null; lost = true; }
     if (S.api) { try { S.user = await S.api.session(); } catch (e) { lost = true; } }
     if (!S.user && lost) { const last = readJson('binder-last-user', null); if (last && readJson('binder-data-' + last.id, null)) S.user = last; }
     if (S.user) {
@@ -1113,10 +1138,10 @@
     window.addEventListener('offline', () => { if (S.screen === 'app') { S.offline = true; render(); } });
     document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
     window.setInterval(sync, 30000);
-    if ('serviceWorker' in navigator && /^https?:$/.test(window.location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => {});
+    if (!PREVIEW && !practice && 'serviceWorker' in navigator && /^https?:$/.test(window.location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => {});
     render();
   }
 
-  if (typeof module !== 'undefined' && module.exports) module.exports = { parseRemitly: parseRemitly, parseCsv: parseCsv, seqOf: seqOf, compute: compute, guessEnvelope: guessEnvelope, periodKey: periodKey, demoApi: demoApi, S: S, start: start, render: render, acts: acts };
+  if (typeof module !== 'undefined' && module.exports) module.exports = { practiceApi: practiceApi, parseRemitly: parseRemitly, parseCsv: parseCsv, seqOf: seqOf, compute: compute, guessEnvelope: guessEnvelope, periodKey: periodKey, demoApi: demoApi, S: S, start: start, render: render, acts: acts };
   if (typeof document !== 'undefined') { if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start(); }
 })();
