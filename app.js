@@ -229,7 +229,7 @@
     stuff: null, send: { amount: '', purpose: '', err: '' }, sound: true,
     ev: { form: false, name: '', amount: '', err: '' },
     chk: { vals: {}, done: false, open: '', fix: null, recorded: [] },
-    done: [], planEdit: null, evAmt: {}, imp: ''
+    done: [], planEdit: null, evAmt: {}, imp: '', confirmReset: false
   };
   const THEMES = [
     { name: 'Cotton Candy', ground: '#F6F9FF', main: '#BCDDFB', soft: '#FDE7EF', accent: '#FBD0DF', strong: '#EE7FA8', deep: '#9C2B5B', line: '#DCE6F5' },
@@ -320,8 +320,18 @@
     return '<div class="evbox' + (st === 'none' ? ' ghost' : '') + '"><div class="evtop"><img src="' + ART.events + '" alt=""><div><div class="cap">' + esc(v.name) + '</div><div class="mid' + (st === 'stuffed' && v.left < 0 ? ' red' : '') + '" role="status">' + s[0] + '</div><div class="small">' + s[1] + '</div></div></div>' + form + action + '</div>';
   }
 
+  // The most recent week of stuffing, one line an envelope, for the replay. Reading only.
+  function lastStuffing() {
+    const c = S.c; const rows = c.live.filter((e) => e.kind === 'stuff' && e.envelope !== 'events' && String(e.note || '').indexOf('Covered by') !== 0);
+    if (!rows.length) return [];
+    const wk = periodKey(rows.reduce((a, e) => (new Date(e.occurred_at) > new Date(a.occurred_at) ? e : a), rows[0]).occurred_at, 'week', c.tz);
+    const sum = {}; rows.filter((e) => periodKey(e.occurred_at, 'week', c.tz) === wk).forEach((e) => { sum[e.envelope] = r2((sum[e.envelope] || 0) + Number(e.amount)); });
+    return c.envs.filter((v) => sum[v.id] >= 50).map((v) => { const notes = Math.floor(sum[v.id] / 50) * 50; return { id: v.id, notes: notes, coins: r2(sum[v.id] - notes), total: sum[v.id] }; });
+  }
+
   function stuffCard() {
-    const c = S.c; if (!c.queue.length) return '';
+    const c = S.c;
+    if (!c.queue.length) return lastStuffing().length ? '<button class="replaycard" data-act="stuff-replay"><span class="small strong">Stuff it again, just for fun</span><span class="small">Replay your last stuffing with the notes and the sounds. Nothing changes.</span></button>' : '';
     const total = c.queue.reduce((s, q) => s + q.total, 0);
     return '<button class="stuffcard" data-act="stuff-start"><img src="' + (BINDER[S.theme] || BINDER[0]) + '" alt=""><span class="stufftext"><span class="small strong">New money is here</span><span class="big">' + P(total) + ' ready to stuff</span><span class="small">Tap to count it into ' + (c.queue.length === 1 ? 'one envelope' : c.queue.length + ' envelopes') + '.</span></span></button>';
   }
@@ -337,12 +347,13 @@
     const notes = st.counted.map((d, i) => { const layer = Math.min(n - 1 - i, layers); const side = layer % 2 ? 1 : -1;
       return '<img class="pnote' + (i === n - 1 && !full ? ' drop' : '') + '" alt="" src="art/note-' + d + '.webp" style="left:' + (13.33 + (full ? 0 : side * layer * 0.9)) + '%;top:' + Math.max(1, 13 - 7 * fill - layer * (full ? 1 : 1.3)) + '%;transform:rotate(' + (full ? 0 : side * layer * 1.7) + 'deg)">'; }).join('');
     const last = st.i === st.queue.length - 1;
-    return '<div class="scroll"><div class="head"><div><h1>My binder</h1><div class="small">Envelope ' + (st.i + 1) + ' of ' + st.queue.length + '</div></div><button class="pill" data-act="sound" aria-pressed="' + S.sound + '">Sound ' + (S.sound ? 'on' : 'off') + '</button></div>' +
+    return '<div class="scroll"><div class="head"><div><h1>My binder</h1><div class="small">' + (st.replay ? 'Replay. ' : '') + 'Envelope ' + (st.i + 1) + ' of ' + st.queue.length + '</div></div><button class="pill" data-act="sound" aria-pressed="' + S.sound + '">Sound ' + (S.sound ? 'on' : 'off') + '</button></div>' +
+      (st.replay ? '<div class="note">This is a replay. Your envelopes stay exactly as they are.</div>' : '') +
       '<div class="small strong">' + (full ? 'Every note is in.' : 'Tap a stack to tuck one note in.') + '</div><div class="tray">' + tray + '</div>' +
       '<div class="pocket"><img src="art/pocket-empty-' + q.id + '.webp" alt="">' + notes + (n ? '' : '<div class="pempty">Nothing in here yet.</div>') + '<img class="pfront" src="art/pocket-front-' + q.id + '.webp" alt=""></div>' +
       '<div class="envhead"><div class="script">' + esc(v.name) + '</div><div class="huge" role="status">' + P(inAmt) + '</div><div class="small">of ' + P(q.notes) + ' to count in' + (q.coins > 0 ? ', plus ' + P(q.coins) + ' in coins added for you' : '') + '</div></div>' +
       (full ? '<div class="script tucked" role="status">All tucked in</div><button class="btn primary" data-act="stuff-next"' + (S.busy ? ' disabled' : '') + '>' + (last ? 'Close my binder' : 'Next envelope') + '</button>'
-        : '<div class="two"><button class="btn" data-act="stuff-all">Count all</button><button class="btn" data-act="stuff-undo"' + (n ? '' : ' disabled') + '>Take one back</button></div><button class="textlink center" data-act="stuff-later"' + (S.busy ? ' disabled' : '') + '>Finish later</button>') +
+        : '<div class="two"><button class="btn" data-act="stuff-all">Count all</button><button class="btn" data-act="stuff-undo"' + (n ? '' : ' disabled') + '>Take one back</button></div><button class="textlink center" data-act="stuff-later"' + (S.busy ? ' disabled' : '') + '>' + (st.replay ? 'Stop the replay' : 'Finish later') + '</button>') +
       '</div>';
   }
 
@@ -572,7 +583,7 @@
       '<div class="sendbox"><div><div class="rkind">SUGGESTED THIS WEEK</div><div class="rtitle">' + P(c.suggestSend) + '</div><div class="rsub">' + (c.weekNeed ? 'Needed: ' + c.needs.filter((n) => !n.later && n.need > 0).map((n) => esc(envName(n.id)) + ' ' + P(n.need)).join(', ') + '. ' : 'Nothing is needed this week. ') + P(c.pool) + ' is already there and not in an envelope.</div></div>' +
       '<div class="sendform"><label for="send-amt">Pesos received</label><input id="send-amt" type="number" inputmode="decimal" placeholder="0.00" value="' + esc(S.send.amount) + '" data-bind="send.amount"><label class="sr" for="send-for">What it is for</label><select id="send-for" data-bind="send.purpose"><option value="">Weekly money</option>' + c.events.filter((e) => e.status === 'approved').map((e) => '<option value="' + e.id + '"' + (S.send.purpose === e.id ? ' selected' : '') + '>Event: ' + esc(e.name) + ', ' + P(e.approved) + '</option>').join('') + '</select><button class="dbtn primary" data-act="log-send"' + (S.busy ? ' disabled' : '') + '>Log this send</button></div></div>' +
       (S.send.err ? '<div class="err" role="alert">' + esc(S.send.err) + '</div>' : '') +
-      '<div class="line top"><span class="rsub">Testing tools. These only affect stuffing and logged sends.</span><span class="dacts"><button class="dbtn" data-act="reset-stuff"' + (S.busy ? ' disabled' : '') + '>Reset stuffing</button><button class="dbtn" data-act="undo-send"' + (S.busy ? ' disabled' : '') + '>Undo last send</button></span></div></section>';
+      '<div class="line top"><span class="rsub">' + (S.confirmReset ? 'This clears every stuffing record so the money can be stuffed again. Spending stays. Are you sure?' : 'Your tools. Reset stuffing lets the money be stuffed again.') + '</span><span class="dacts">' + (S.confirmReset ? '<button class="dbtn primary" data-act="reset-stuff"' + (S.busy ? ' disabled' : '') + '>Yes, reset stuffing</button><button class="dbtn" data-act="reset-cancel">Cancel</button>' : '<button class="dbtn" data-act="reset-ask">Reset stuffing</button>') + '<button class="dbtn" data-act="undo-send"' + (S.busy ? ' disabled' : '') + '>Undo last send</button></span></div></section>';
     const pe = S.planEdit;
     const lanes = envOpts.map((v) => { const cap = v.plan + v.moved; const scale = Math.max(cap, v.spent, 1); const within = Math.min(v.spent, cap) / scale * 100; const over = Math.max(0, v.spent - cap) / scale * 100; const per = v.period === 'week' ? 'week' : 'month';
       const edit = pe && pe.id === v.id ? '<div class="sendform"><label for="plan-in">New plan for ' + esc(v.name) + ', each ' + per + '</label><input id="plan-in" type="number" inputmode="decimal" value="' + esc(pe.value) + '" data-bind="planEdit.value"><button class="dbtn primary" data-act="plan-save"' + (S.busy ? ' disabled' : '') + '>Save</button><button class="dbtn" data-act="plan-cancel">Cancel</button></div>' + (pe.err ? '<div class="err" role="alert">' + esc(pe.err) + '</div>' : '') + '<div class="rsub">' + esc(aprilName()) + ' is told. It changes what she can stuff from now on.</div>' : '';
@@ -651,7 +662,7 @@
     store.set('binder-flip', String(i % FLIPS));
   }
   async function saveCounted() {
-    const st = S.stuff; if (!st) return; const q = st.queue[st.i]; const seq = seqOf(q.notes);
+    const st = S.stuff; if (!st || st.replay) return; const q = st.queue[st.i]; const seq = seqOf(q.notes);
     const inAmt = st.counted.reduce((a, b) => a + b, 0); if (inAmt <= 0) return;
     const full = st.counted.length === seq.length;
     await S.api.addEntry({ kind: 'stuff', amount: r2(inAmt + (full ? q.coins : 0)), envelope: q.id, note: '', meta: { notes: st.counted } });
@@ -755,11 +766,12 @@
       });
     },
     'stuff-start'() { if (!S.c.queue.length) return; S.stuff = { queue: S.c.queue.slice(), i: 0, counted: [] }; S.tab = 'stuff'; render(); },
+    'stuff-replay'() { const q = lastStuffing(); if (!q.length) return; S.stuff = { queue: q, i: 0, counted: [], replay: true }; S.tab = 'stuff'; render(); },
     sound() { S.sound = !S.sound; store.set('binder-sound', S.sound ? '1' : '0'); render(); },
     'stuff-note'(el) { const st = S.stuff; st.counted.push(+el.dataset.id); flip(1); render(); },
     'stuff-all'() { const st = S.stuff; const seq = seqOf(st.queue[st.i].notes); const have = {}; st.counted.forEach((d) => { have[d] = (have[d] || 0) + 1; }); let added = 0; seq.forEach((d) => { if (have[d]) have[d]--; else { st.counted.push(d); added++; } }); flip(added); render(); },
     'stuff-undo'() { S.stuff.counted.pop(); render(); },
-    'stuff-next'() { run(async () => { await saveCounted(); const st = S.stuff; if (st.i < st.queue.length - 1) { st.i++; st.counted = []; await refresh(); } else { await refresh(); S.stuff = null; S.tab = 'home'; S.flash = 'Your envelopes are stuffed.'; } }); },
+    'stuff-next'() { run(async () => { await saveCounted(); const st = S.stuff; if (st.i < st.queue.length - 1) { st.i++; st.counted = []; await refresh(); } else { await refresh(); const was = st.replay; S.stuff = null; S.tab = 'home'; S.flash = was ? 'That was a replay. Nothing changed.' : 'Your envelopes are stuffed.'; } }); },
     'stuff-later'() { run(async () => { await saveCounted(); await refresh(); S.stuff = null; S.tab = 'home'; }); },
     'log-send'() {
       const v = num(S.send.amount);
@@ -773,7 +785,9 @@
         await refresh(); S.send = { amount: '', purpose: '', err: '' };
       });
     },
-    'reset-stuff'() { run(async () => { const rows = S.c.live.filter((e) => e.kind === 'stuff'); for (const e of rows) await S.api.updateEntry(e.id, { voided: true }); await refresh(); }); },
+    'reset-ask'() { S.confirmReset = true; render(); },
+    'reset-cancel'() { S.confirmReset = false; render(); },
+    'reset-stuff'() { run(async () => { const rows = S.c.live.filter((e) => e.kind === 'stuff'); for (const e of rows) await S.api.updateEntry(e.id, { voided: true }); S.confirmReset = false; if (rows.length) await S.api.addLog({ text: 'Stuffing was reset. The money is ready to stuff again.' }); await refresh(); }); },
     'undo-send'() { run(async () => { const e = S.c.live.find((x) => x.kind === 'send'); if (e) await S.api.updateEntry(e.id, { voided: true }); await refresh(); }); },
     tab(el) { S.tab = el.dataset.id; S.flash = S.tab === 'home' ? S.flash : ''; S.showThemes = false; render(); },
     themes() { S.showThemes = !S.showThemes; render(); },

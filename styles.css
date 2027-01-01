@@ -176,3 +176,5 @@ table.narrow{min-width:0}
   .chart{height:160px;gap:3px}.xlab{gap:3px}.xlab span{font-size:10px}
   table{min-width:520px}table.narrow{min-width:0;font-size:13px}td,th{padding:8px 6px}
 }
+
+.replaycard{width:100%;min-height:56px;border:2px dashed var(--line);border-radius:22px;padding:12px 16px;display:flex;flex-direction:column;gap:2px;text-align:left;background:transparent;color:#16264A}
