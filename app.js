@@ -143,7 +143,8 @@
 
   // ---------- talking to the database ----------
   function realApi(cfg) {
-    const sb = window.supabase.createClient(cfg.url, cfg.key);
+    const timed = (url, opts) => { const c = new AbortController(); const timer = setTimeout(() => c.abort(), 15000); return fetch(url, Object.assign({}, opts, { signal: c.signal })).finally(() => clearTimeout(timer)); };
+    const sb = window.supabase.createClient(cfg.url, cfg.key, { global: { fetch: timed } });
     const must = (res) => { if (res.error) throw new Error(res.error.message); return res.data; };
     return {
       demo: false,
@@ -198,13 +199,15 @@
     db.entries.push(mk({ kind: 'expense', amount: 1200, note: 'Cabinet', envelope: 'everyday', account: 'bank', unsure: true, created_by: 'u-april', occurred_at: ago(20) }));
     db.requests.push({ id: id(), created_at: ago(3), created_by: 'u-april', kind: 'extra', title: 'Dance class', amount: 1200, payload: {}, status: 'open', answer_note: '' });
     const clone = (x) => JSON.parse(JSON.stringify(x));
-    return {
+    const gone = () => typeof window !== 'undefined' && window.BINDER_TEST_OFFLINE;
+    const guard = (api) => { Object.keys(api).forEach((k) => { const fn = api[k]; if (typeof fn === 'function' && k !== 'signOut') api[k] = async function () { if (gone()) throw new Error('TypeError: Failed to fetch'); return fn.apply(api, arguments); }; }); return api; };
+    return guard({
       demo: true,
       async session() { return { id: me, email: role + '@demo' }; },
       async signIn() { return { id: me }; },
       async signOut() {},
       async loadAll() { return clone(db); },
-      async addEntry(row) { const e = mk(row); db.entries.unshift(e); return clone(e); },
+      async addEntry(row) { if (row.id && db.entries.some((x) => x.id === row.id)) throw new Error('duplicate key value violates unique constraint'); const e = mk(row); db.entries.unshift(e); return clone(e); },
       async updateEntry(i, patch) { const e = db.entries.find((x) => x.id === i); Object.assign(e, patch); return clone(e); },
       async addRequest(row) { const r = Object.assign({ id: id(), created_at: new Date().toISOString(), created_by: me, status: 'open', payload: {}, answer_note: '' }, row); db.requests.unshift(r); return clone(r); },
       async updateRequest(i, patch) { const r = db.requests.find((x) => x.id === i); Object.assign(r, patch); return clone(r); },
@@ -214,7 +217,7 @@
       async addCheck() { db.checks.unshift({ id: id(), created_at: new Date().toISOString() }); return {}; },
       async updateEnvelope(i, patch) { const v = db.envelopes.find((x) => x.id === i); Object.assign(v, patch); return clone(v); },
       async upsertSends(rows) { rows.forEach((r) => { const old = db.sends.find((x) => x.source_id === r.source_id); if (old) Object.assign(old, r); else db.sends.push(Object.assign({ id: id() }, r)); }); return rows; }
-    };
+    });
   }
 
   // ---------- state ----------
@@ -229,7 +232,8 @@
     stuff: null, send: { amount: '', purpose: '', err: '' }, sound: true,
     ev: { form: false, name: '', amount: '', err: '' },
     chk: { vals: {}, done: false, open: '', fix: null, recorded: [] },
-    done: [], planEdit: null, evAmt: {}, imp: '', confirmReset: false
+    done: [], planEdit: null, evAmt: {}, imp: '', confirmReset: false,
+    offline: false, flushing: false
   };
   const THEMES = [
     { name: 'Cotton Candy', ground: '#F6F9FF', main: '#BCDDFB', soft: '#FDE7EF', accent: '#FBD0DF', strong: '#EE7FA8', deep: '#9C2B5B', line: '#DCE6F5' },
@@ -249,27 +253,101 @@
 
   function recompute() { S.c = compute(S.data, new Date()); }
 
-  async function refresh() {
-    S.data = await S.api.loadAll();
+  // ---------- working without a connection ----------
+  // Expenses added with no signal wait in an outbox on this device and send by themselves later.
+  const isNet = (e) => (typeof navigator !== 'undefined' && navigator.onLine === false) || /failed to fetch|networkerror|load failed|network request failed|fetch failed|abort|timed out|network connection/i.test(String((e && e.message) || e || ''));
+  const uuid = () => (window.crypto && window.crypto.randomUUID) ? window.crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); });
+  const readJson = (k, d) => { try { const v = JSON.parse(store.get(k) || 'null'); return v === null ? d : v; } catch (e) { return d; } };
+  const outboxAll = () => readJson('binder-outbox', []);
+  const outbox = () => outboxAll().filter((x) => S.user && x.user === S.user.id);
+  const outboxDrop = (id) => store.set('binder-outbox', JSON.stringify(outboxAll().filter((x) => x.row.id !== id)));
+  const outboxPatch = (id, patch) => store.set('binder-outbox', JSON.stringify(outboxAll().map((x) => (x.row.id === id ? Object.assign({}, x, patch) : x))));
+  function outboxAdd(row) { const q = outboxAll(); q.push({ user: S.user.id, row: row, failed: '' }); store.set('binder-outbox', JSON.stringify(q)); }
+  function withOutbox(data) {
+    const have = {}; data.entries.forEach((e) => { have[e.id] = true; });
+    const waiting = outbox().filter((x) => !have[x.row.id]).map((x) => Object.assign({ created_at: x.row.occurred_at, created_by: S.user.id, note: '', unsure: false, voided: false, edit_note: '', envelope: null, from_envelope: null, to_envelope: null, account: null, to_account: null, from_account: null, bill_id: null, event_id: null, pending: true, failed: x.failed || '' }, x.row));
+    return Object.assign({}, data, { entries: waiting.concat(data.entries.filter((e) => !e.pending)) });
+  }
+  function settle() {
     S.me = S.data.profiles.find((p) => p.id === S.user.id) || null;
     S.admin = S.data.profiles.find((p) => p.role === 'daddy') || null;
     recompute();
+  }
+  // Puts the outbox on top of what is on screen without asking the network.
+  function applyLocal() { S.data = withOutbox(S.data); settle(); }
+
+  async function refresh() {
+    let data;
+    try {
+      if (!S.api) throw new Error('Failed to fetch');
+      data = await S.api.loadAll(); S.offline = false;
+      store.set('binder-data-' + S.user.id, JSON.stringify(Object.assign({}, data, { history: [], sends: (data.sends || []).slice(0, 40) })));
+      store.set('binder-last-user', JSON.stringify({ id: S.user.id, email: S.user.email || '' }));
+    } catch (e) {
+      if (!isNet(e)) throw e;
+      data = readJson('binder-data-' + S.user.id, null); if (!data) throw e;
+      S.offline = true;
+    }
+    S.data = withOutbox(data); settle();
+  }
+
+  // Sends whatever is waiting. Each expense carries its own id, so one that already arrived is never added twice.
+  async function flush() {
+    if (!S.api || !S.user || S.flushing) return 0;
+    const q = outbox().filter((x) => !x.failed); if (!q.length) return 0;
+    S.flushing = true; let sent = 0;
+    try {
+      await S.api.session();
+      for (const item of q) {
+        try { await S.api.addEntry(item.row); outboxDrop(item.row.id); sent++; }
+        catch (e) {
+          const m = String((e && e.message) || '');
+          if (/duplicate key|already exists|23505/i.test(m)) { outboxDrop(item.row.id); sent++; }
+          else if (isNet(e) || /jwt|expired|401/i.test(m)) break;
+          else outboxPatch(item.row.id, { failed: m || 'It could not be saved.' });
+        }
+      }
+    } catch (e) { /* still no connection */ }
+    S.flushing = false; return sent;
+  }
+
+  let syncing = false;
+  async function sync() {
+    if (syncing || S.busy || S.screen !== 'app' || !S.user) return;
+    if (!S.api) { if (navigator.onLine !== false) window.location.reload(); return; }
+    if (!S.offline && !outbox().some((x) => !x.failed)) return;
+    const el = document.activeElement; if (el && /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) return;
+    syncing = true;
+    try { const n = await flush(); await refresh(); if (n) S.flash = n === 1 ? 'Your waiting expense was sent.' : 'Your ' + n + ' waiting expenses were sent.'; render(); } catch (e) { /* try again later */ }
+    syncing = false;
   }
 
   async function run(fn) {
     if (S.busy) return;
     S.busy = true; S.error = '';
-    try { await fn(); } catch (e) { S.error = (e && e.message) || 'Something went wrong. Nothing was saved.'; }
+    try { await fn(); } catch (e) {
+      if (isNet(e)) { S.offline = true; S.error = 'No connection right now. That one needs the internet, so nothing was saved. Try again when you have signal.'; }
+      else S.error = (e && e.message) || 'Something went wrong. Nothing was saved.';
+    }
     S.busy = false; render();
   }
 
   // ---------- screens ----------
+  function offlineBar() {
+    if (S.screen !== 'app' || !S.user) return '';
+    const q = outbox(); const wait = q.filter((x) => !x.failed).length; const bad = q.length - wait;
+    if (!S.offline && !q.length) return '';
+    const text = (S.offline ? 'No connection. You can still add expenses, and they send by themselves when you are back online.' : '') + (wait ? ' ' + wait + (wait === 1 ? ' expense is' : ' expenses are') + ' waiting to send.' : '') + (bad ? ' ' + bad + (bad === 1 ? ' expense' : ' expenses') + ' could not be sent. Open Activity to see.' : '');
+    return '<div class="offbar" role="status"><span>' + esc(text.trim()) + '</span>' + (S.offline || wait ? '<button data-act="sync-now">Try now</button>' : '') + '</div>';
+  }
+
   function shell(inner, nav) {
     const t = THEMES[S.theme] || THEMES[0];
     const vars = isAdmin() && !showAprilView() ? '' : ['ground', 'main', 'soft', 'accent', 'strong', 'deep', 'line'].map((k) => '--' + k + ':' + t[k]).join(';');
     return '<div class="' + (isAdmin() && !showAprilView() ? 'dash' : 'binder') + '" style="' + vars + '">' +
       (S.api && S.api.demo ? '<div class="demo">Demo with made up numbers. Nothing is saved.</div>' : '') +
       (isAdmin() && showAprilView() ? '<div class="viewbar"><span>You are looking at the binder view.</span><button data-act="view" data-id="dash">Back to my dashboard</button></div>' : '') +
+      offlineBar() +
       (S.error ? '<div class="err" role="alert">' + esc(S.error) + '</div>' : '') +
       inner + (nav || '') + '</div>';
   }
@@ -418,12 +496,12 @@
   function entryRow(e, tz) {
     const label = e.kind === 'expense' ? envName(e.envelope) + ', ' + acctName(e.account) : (e.kind === 'env_move' ? 'Envelope move' : (e.kind === 'stuff' ? 'Counted in' : (e.kind === 'send' ? 'Money sent' : (e.kind === 'transfer' ? 'Transfer' : (e.kind === 'money_in' ? 'Money in, ' + acctName(e.to_account) : (e.kind === 'writeoff' ? 'Written off, ' + acctName(e.account) : e.kind))))));
     const title = e.kind === 'env_move' ? envName(e.from_envelope) + ' to ' + envName(e.to_envelope) : (e.kind === 'stuff' ? 'Stuffed ' + envName(e.envelope) : (e.kind === 'send' ? 'Money arrived' : (e.kind === 'transfer' ? acctName(e.from_account) + ' to ' + acctName(e.to_account) : (e.note || 'No note'))));
-    return '<div class="row"><span class="dot" style="background:' + (DOT[e.envelope || e.from_envelope] || '#9AA8C7') + '"></span><div class="grow"><div class="rt">' + esc(title) + (e.unsure ? ' <span class="tag">' + esc(adminName()) + ' to sort</span>' : '') + '</div><div class="small">' + esc(label) + ', ' + esc(when(e.occurred_at, tz)) + (e.edit_note ? '. ' + esc(e.edit_note) : '') + '</div></div><b class="nowrap">' + P(e.amount) + '</b></div>';
+    return '<div class="row"><span class="dot" style="background:' + (DOT[e.envelope || e.from_envelope] || '#9AA8C7') + '"></span><div class="grow"><div class="rt">' + esc(title) + (e.unsure ? ' <span class="tag">' + esc(adminName()) + ' to sort</span>' : '') + (e.pending ? ' <span class="tag wait">' + (e.failed ? 'Could not send' : 'Waiting to send') + '</span>' : '') + '</div><div class="small">' + esc(label) + ', ' + esc(when(e.occurred_at, tz)) + (e.edit_note ? '. ' + esc(e.edit_note) : '') + '</div></div><b class="nowrap">' + P(e.amount) + '</b></div>';
   }
 
   function activityScreen() {
     const c = S.c; const rows = c.live.slice(0, 80);
-    const one = (e) => { const mine = e.kind === 'expense' && e.created_by === S.user.id && !e.bill_id;
+    const one = (e) => { const mine = e.kind === 'expense' && e.created_by === S.user.id && (!e.bill_id || e.pending);
       return mine ? entryRow(e, c.tz).replace(/<\/div>$/, '<button class="mini slim" data-act="void-entry" data-id="' + e.id + '"' + (S.busy ? ' disabled' : '') + ' aria-label="Remove ' + esc(e.note || 'this expense') + '">Remove</button></div>') : entryRow(e, c.tz); };
     return '<div class="scroll"><h1>Activity</h1>' + (rows.length ? '<div class="card list">' + rows.map(one).join('') + '</div><div class="small">Typed something wrong? Remove it and add it again.</div>' : '<div class="card"><div class="small">Nothing yet. Your first expense will show up here.</div></div>') + '</div>';
   }
@@ -724,7 +802,8 @@
       run(async () => { await d.undo(); await S.api.addLog({ text: 'Changed back: ' + d.title + '.' }); S.done.splice(S.done.indexOf(d), 1); await refresh(); });
     },
     'clear-done'() { S.done = []; render(); },
-    'void-entry'(el) { run(async () => { await S.api.updateEntry(el.dataset.id, { voided: true }); S.chk.recorded = S.chk.recorded.filter((x) => x !== el.dataset.id); await refresh(); }); },
+    'void-entry'(el) { if (outboxAll().some((x) => x.row.id === el.dataset.id)) { outboxDrop(el.dataset.id); applyLocal(); render(); return; }
+      run(async () => { await S.api.updateEntry(el.dataset.id, { voided: true }); S.chk.recorded = S.chk.recorded.filter((x) => x !== el.dataset.id); await refresh(); }); },
     'chk-run'() {
       const k = S.chk; const rows = S.c.accounts.filter((a) => num(k.vals[a.id]) !== null);
       if (!rows.length) { S.error = 'Type at least one balance first.'; render(); return; }
@@ -801,20 +880,24 @@
     'more-accts'() { S.add.more = true; render(); },
     'move-to'(el) { S.move.to = el.dataset.id; S.move.err = ''; render(); },
     reload() { run(async () => { await refresh(); }); },
-    signout() { run(async () => { await S.api.signOut(); S.user = null; S.me = null; S.data = null; S.screen = 'login'; S.view = null; }); },
+    signout() { run(async () => { try { await S.api.signOut(); } catch (e) { if (!isNet(e)) throw e; } try { window.localStorage.removeItem('binder-data-' + S.user.id); window.localStorage.removeItem('binder-last-user'); } catch (e) {} S.offline = false; S.user = null; S.me = null; S.data = null; S.screen = 'login'; S.view = null; }); },
     'save-expense'() {
       const a = S.add; const v = num(a.amount);
       if (v === null || v <= 0) { a.err = 'Type an amount first.'; render(); return; }
       a.err = '';
       run(async () => {
         const env = a.unsure ? 'everyday' : a.envelope;
-        await S.api.addEntry({ kind: 'expense', amount: r2(v), note: a.note.trim(), envelope: env, account: a.account, unsure: a.unsure });
-        await refresh();
-        S.flash = P(v) + (a.unsure ? ' saved. ' + adminName() + ' will sort the envelope. It sits in Everyday for now.' : ' spent from ' + envName(env) + '.');
+        const row = { id: uuid(), occurred_at: new Date().toISOString(), kind: 'expense', amount: r2(v), note: a.note.trim(), envelope: env, account: a.account, unsure: a.unsure };
+        let waiting = false;
+        if (S.offline && navigator.onLine === false) waiting = true;
+        else { try { await S.api.addEntry(row); } catch (e) { if (!isNet(e) && S.api) throw e; waiting = true; } }
+        if (waiting) { outboxAdd(row); S.offline = true; applyLocal(); } else await refresh();
+        S.flash = P(v) + (a.unsure ? ' saved. ' + adminName() + ' will sort the envelope. It sits in Everyday for now.' : ' spent from ' + envName(env) + '.') + (waiting ? ' It will send when you are back online.' : '');
         S.add = { amount: '', note: '', envelope: 'everyday', touched: false, unsure: false, account: 'bank', more: false, err: '' };
         S.tab = 'home';
       });
     },
+    'sync-now'() { run(async () => { outbox().forEach((x) => { if (x.failed) outboxPatch(x.row.id, { failed: '' }); }); const n = await flush(); await refresh(); if (S.offline) S.error = 'Still no connection. Your expenses are safe on this phone and will send later.'; else if (n) S.flash = n === 1 ? 'Your waiting expense was sent.' : 'Your ' + n + ' waiting expenses were sent.'; }); },
     bill(el) {
       const b = S.c.bills.find((x) => x.id === el.dataset.id); if (!b) return;
       run(async () => {
@@ -932,11 +1015,18 @@
     wire();
     const q = new URLSearchParams(window.location.search); const demo = q.get('demo');
     const t = parseInt(store.get('binder-theme') || '0', 10); S.theme = t >= 0 && t < THEMES.length ? t : 0; S.sound = store.get('binder-sound') !== '0';
-    try {
-      S.api = demo ? demoApi(demo === 'daddy' ? 'daddy' : 'april') : realApi(window.BINDER_CONFIG);
-      S.user = await S.api.session();
-      if (S.user) { await refresh(); S.screen = 'app'; } else S.screen = 'login';
-    } catch (e) { S.screen = 'login'; S.error = 'Could not reach the binder. Check your connection and try again.'; }
+    let lost = false;
+    try { S.api = demo ? demoApi(demo === 'daddy' ? 'daddy' : 'april') : realApi(window.BINDER_CONFIG); } catch (e) { S.api = null; lost = true; }
+    if (S.api) { try { S.user = await S.api.session(); } catch (e) { lost = true; } }
+    if (!S.user && lost) { const last = readJson('binder-last-user', null); if (last && readJson('binder-data-' + last.id, null)) S.user = last; }
+    if (S.user) {
+      try { await flush(); await refresh(); S.screen = 'app'; } catch (e) { S.user = null; S.screen = 'login'; S.error = 'Could not reach the binder. Check your connection and try again.'; }
+    } else { S.screen = 'login'; if (lost) S.error = 'Could not reach the binder. Check your connection and try again.'; }
+    window.addEventListener('online', () => { sync(); });
+    window.addEventListener('offline', () => { if (S.screen === 'app') { S.offline = true; render(); } });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
+    window.setInterval(sync, 30000);
+    if ('serviceWorker' in navigator && /^https?:$/.test(window.location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => {});
     render();
   }
 
