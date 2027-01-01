@@ -9,6 +9,8 @@
   const r2 = (n) => Math.round(n * 100) / 100;
   const num = (v) => { const n = parseFloat(v); return isNaN(n) ? null : n; };
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const BINDER = ['art/binder-blush.webp', 'art/binder-blue.webp', 'art/binder-blush.webp', 'art/binder-matcha.webp'];
+  const CHARMS = [[10000, 'art/charm-10k-flower.webp', 'flower'], [25000, 'art/charm-25k-bow.webp', 'bow'], [50000, 'art/charm-50k-star.webp', 'star'], [75000, 'art/charm-75k-butterfly.webp', 'butterfly'], [100000, 'art/charm-100k-heart.webp', 'heart']];
   const ART = { bills: 'art/env-bills.webp', everyday: 'art/env-everyday.webp', family: 'art/env-family.webp', extras: 'art/env-extras.webp', events: 'art/env-events.webp' };
   const TINT = { bills: '#FBD0DF', everyday: '#BCDDFB', family: '#F9D5C2', extras: '#D9CCF7', events: '#CFE3B8' };
   const DOT = { bills: '#E66F9C', everyday: '#4C96DD', family: '#E08A5C', extras: '#8E6FD8', events: '#6FA04A' };
@@ -71,7 +73,10 @@
       return Object.assign({}, b, { paidEntry: paid || null });
     });
     const spendable = accounts.filter((a) => a.id === 'bank' || a.id === 'cash').reduce((s, a) => s + a.balance, 0);
-    const inEnvelopes = envs.filter((v) => v.period !== 'event').reduce((s, v) => s + Math.max(0, v.left), 0);
+    const inEnvelopes = envs.reduce((s, v) => s + Math.max(0, v.left), 0);
+    const events = (data.events || []).slice().sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+    const activeEvent = events.find((e) => e.status !== 'closed' && e.status !== 'cancelled') || null;
+    const reserved = r2(events.filter((e) => e.status === 'funded').reduce((s, e) => s + Number(e.approved || 0), 0));
     const pool = Math.max(0, r2(spendable - inEnvelopes));
     const today = tzParts(now, tz).d;
     const dueDay = (b) => { const m = /(\d+)(st|nd|rd|th)/.exec(b.due_note || ''); if (m) return +m[1]; return /end of/i.test(b.due_note || '') ? 28 : 0; };
@@ -88,10 +93,11 @@
     const weekNeed = r2(needs.reduce((s, n) => s + n.need, 0));
     if (by.bills) needs.push({ id: 'bills', need: Math.max(0, r2(unpaidAll - Math.max(0, by.bills.left) - billsSoon)), later: true });
     // Split what is ready to stuff across those needs.
-    let rest = pool; const alloc = {};
+    const free = Math.max(0, r2(pool - reserved));
+    let rest = free; const alloc = {};
     needs.forEach((n) => { const give = Math.min(rest, n.need); if (give > 0) { alloc[n.id] = r2((alloc[n.id] || 0) + give); rest = r2(rest - give); } });
     const queue = envs.filter((v) => alloc[v.id] >= 50).map((v) => { const notes = Math.floor(alloc[v.id] / 50) * 50; return { id: v.id, notes: notes, coins: r2(alloc[v.id] - notes), total: alloc[v.id] }; });
-    return { tz: tz, envs: envs, accounts: accounts, bills: bills, live: live, pool: pool, needs: needs, weekNeed: weekNeed, suggestSend: Math.max(0, Math.ceil((weekNeed - pool) / 50) * 50), queue: queue };
+    return { tz: tz, envs: envs, accounts: accounts, bills: bills, live: live, pool: free, needs: needs, weekNeed: weekNeed, suggestSend: Math.max(0, Math.ceil((weekNeed - free) / 50) * 50), queue: queue, events: events, activeEvent: activeEvent };
   }
 
   function seqOf(amount) {
@@ -118,20 +124,24 @@
       async signIn(email, password) { const res = await sb.auth.signInWithPassword({ email: email, password: password }); if (res.error) throw new Error(res.error.message); return res.data.user; },
       async signOut() { await sb.auth.signOut(); },
       async loadAll() {
-        const [profiles, accounts, envelopes, bills, settings, entries, requests, log] = await Promise.all([
+        const [profiles, accounts, envelopes, bills, settings, entries, requests, log, events] = await Promise.all([
           sb.from('profiles').select('*'), sb.from('accounts').select('*'), sb.from('envelopes').select('*'), sb.from('bills').select('*'),
           sb.from('settings').select('*'), sb.from('entries').select('*').order('occurred_at', { ascending: false }).limit(1000),
           sb.from('requests').select('*').order('created_at', { ascending: false }).limit(200),
-          sb.from('change_log').select('*').order('at', { ascending: false }).limit(50)
+          sb.from('change_log').select('*').order('at', { ascending: false }).limit(50),
+          sb.from('events').select('*').order('created_at', { ascending: false }).limit(100)
         ]);
         const st = {}; must(settings).forEach((r) => { st[r.key] = r.value; });
-        return { profiles: must(profiles), accounts: must(accounts), envelopes: must(envelopes), bills: must(bills), settings: st, entries: must(entries), requests: must(requests), log: must(log) };
+        return { profiles: must(profiles), accounts: must(accounts), envelopes: must(envelopes), bills: must(bills), settings: st, entries: must(entries), requests: must(requests), log: must(log), events: must(events) };
       },
       async addEntry(row) { return must(await sb.from('entries').insert(row).select().single()); },
       async updateEntry(id, patch) { return must(await sb.from('entries').update(patch).eq('id', id).select().single()); },
       async addRequest(row) { return must(await sb.from('requests').insert(row).select().single()); },
       async updateRequest(id, patch) { return must(await sb.from('requests').update(patch).eq('id', id).select().single()); },
-      async addLog(row) { return must(await sb.from('change_log').insert(row).select().single()); }
+      async addLog(row) { return must(await sb.from('change_log').insert(row).select().single()); },
+      async addEvent(row) { return must(await sb.from('events').insert(row).select().single()); },
+      async updateEvent(id, patch) { return must(await sb.from('events').update(patch).eq('id', id).select().single()); },
+      async addCheck(row) { return must(await sb.from('balance_checks').insert(row).select().single()); }
     };
   }
 
@@ -146,9 +156,9 @@
       envelopes: [{ id: 'bills', name: 'Bills', plan: 20000, period: 'month', hint: 'The same every month', protected_out: true, protected_in: false, active: true, sort: 1 }, { id: 'everyday', name: 'Everyday', plan: 3000, period: 'week', hint: 'Food and getting around', protected_out: false, protected_in: false, active: true, sort: 2 }, { id: 'family', name: 'Family', plan: 5000, period: 'month', hint: 'For someone in the family', protected_out: false, protected_in: false, active: true, sort: 3 }, { id: 'extras', name: 'Extras', plan: 9000, period: 'month', hint: 'A treat for me', protected_out: false, protected_in: true, active: true, sort: 4 }, { id: 'events', name: 'Events', plan: 0, period: 'event', hint: 'A trip or celebration', protected_out: true, protected_in: false, active: true, sort: 5 }],
       bills: [{ id: 'b1', name: 'Rent', amount: 2500, due_note: 'Due the 18th', active: true, sort: 1 }, { id: 'b2', name: 'Internet', amount: 1400, due_note: 'Due the 1st', active: true, sort: 2 }, { id: 'b3', name: 'Phone', amount: 4900, due_note: 'Due the 2nd', active: true, sort: 3 }],
       settings: { savings_goal: 100000, timezone: 'Asia/Manila', guess_rules: [{ envelope: 'bills', words: ['rent', 'internet', 'phone'] }, { envelope: 'everyday', words: ['grocer', 'lunch', 'dinner', 'snack', 'grab'] }, { envelope: 'family', words: ['mama', 'papa', 'gift', 'birthday'] }, { envelope: 'extras', words: ['skincare', 'shopee', 'nails'] }] },
-      entries: [], requests: [], log: []
+      entries: [], requests: [], log: [], events: []
     };
-    const mk = (o) => Object.assign({ id: id(), created_at: new Date().toISOString(), created_by: me, occurred_at: new Date().toISOString(), note: '', unsure: false, voided: false, edit_note: '', envelope: null, from_envelope: null, to_envelope: null, account: null, to_account: null, from_account: null, bill_id: null }, o);
+    const mk = (o) => Object.assign({ id: id(), created_at: new Date().toISOString(), created_by: me, occurred_at: new Date().toISOString(), note: '', unsure: false, voided: false, edit_note: '', envelope: null, from_envelope: null, to_envelope: null, account: null, to_account: null, from_account: null, bill_id: null, event_id: null }, o);
     db.entries.push(mk({ kind: 'expense', amount: 450, note: 'Groceries', envelope: 'everyday', account: 'bank', created_by: 'u-april', occurred_at: ago(5) }));
     db.entries.push(mk({ kind: 'expense', amount: 1200, note: 'Cabinet', envelope: 'everyday', account: 'bank', unsure: true, created_by: 'u-april', occurred_at: ago(20) }));
     db.requests.push({ id: id(), created_at: ago(3), created_by: 'u-april', kind: 'extra', title: 'Dance class', amount: 1200, payload: {}, status: 'open', answer_note: '' });
@@ -163,7 +173,10 @@
       async updateEntry(i, patch) { const e = db.entries.find((x) => x.id === i); Object.assign(e, patch); return clone(e); },
       async addRequest(row) { const r = Object.assign({ id: id(), created_at: new Date().toISOString(), created_by: me, status: 'open', payload: {}, answer_note: '' }, row); db.requests.unshift(r); return clone(r); },
       async updateRequest(i, patch) { const r = db.requests.find((x) => x.id === i); Object.assign(r, patch); return clone(r); },
-      async addLog(row) { const l = Object.assign({ id: id(), at: new Date().toISOString(), by: me }, row); db.log.unshift(l); return clone(l); }
+      async addLog(row) { const l = Object.assign({ id: id(), at: new Date().toISOString(), by: me }, row); db.log.unshift(l); return clone(l); },
+      async addEvent(row) { const e = Object.assign({ id: id(), created_at: new Date().toISOString(), created_by: me, status: 'asked', approved: null, answer_note: '' }, row); db.events.unshift(e); return clone(e); },
+      async updateEvent(i, patch) { const e = db.events.find((x) => x.id === i); Object.assign(e, patch); return clone(e); },
+      async addCheck() { return {}; }
     };
   }
 
@@ -176,7 +189,9 @@
     move: { to: '', amount: '', err: '' },
     ask: { title: '', amount: '', err: '' },
     login: { email: '', password: '', err: '' },
-    stuff: null, send: { amount: '', err: '' }, sound: true
+    stuff: null, send: { amount: '', purpose: '', err: '' }, sound: true,
+    ev: { form: false, name: '', amount: '', err: '' },
+    chk: { vals: {}, done: false, open: '', fix: null, recorded: [] }
   };
   const THEMES = [
     { name: 'Cotton Candy', ground: '#F6F9FF', main: '#BCDDFB', soft: '#FDE7EF', accent: '#FBD0DF', strong: '#EE7FA8', deep: '#9C2B5B', line: '#DCE6F5' },
@@ -240,19 +255,37 @@
       item('activity', 'Activity', ic('<path d="M7 3h10v18l-5-3-5 3z"/><path d="M10 8h4M10 12h4"/>')) +
       item('add', 'Add', ic('<path d="M12 5v14M5 12h14"/>'), true) +
       item('ask', 'Ask', ic('<path d="M5 5h14v10H10l-4 4v-4H5z"/>')) +
-      item('more', 'More', ic('<circle cx="6" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="18" cy="12" r="1.5"/>')) + '</nav>';
+      item('check', 'Balance', ic('<rect x="3" y="6" width="18" height="13" rx="3"/><path d="M3 10h18M16 15h2"/>')) + '</nav>';
   }
 
   function envRow(v) {
-    if (v.period === 'event') return '<div class="envrow ghost"><img src="' + ART.events + '" alt=""><div><div class="cap">' + esc(v.name) + '</div><div class="mid">No event planned yet</div><div class="small">Asking for an event is coming in the next update.</div></div></div>';
+    if (v.period === 'event') return eventRow(v);
     const per = v.period === 'week' ? 'this week' : 'this month';
     return '<button class="envrow" data-act="open-env" data-id="' + v.id + '" aria-label="Open ' + esc(v.name) + ' envelope"><img src="' + (ART[v.id] || ART.bills) + '" alt=""><span><span class="cap">' + esc(v.name) + '</span><span class="big' + (v.left < 0 ? ' red' : (v.everStuffed ? '' : ' faint')) + '">' + (v.everStuffed || v.left < 0 ? leftText(v.left) : 'Not stuffed yet') + '</span><span class="small">' + P(v.spent) + ' spent ' + per + '. Plan ' + whole(v.plan) + '.</span></span><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#50608A" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></button>';
+  }
+
+  function eventRow(v) {
+    const e = S.c.activeEvent; const f = S.ev; const st = e ? e.status : 'none';
+    const label = e ? esc(e.name) + ', ' + P(e.approved || e.asked) : '';
+    const states = {
+      none: ['No event planned yet', 'Planning a trip, birthday or celebration? Let ' + esc(adminName()) + ' know how much you will need. Once the money arrives, you can tuck it into this envelope.'],
+      asked: ['Waiting for ' + esc(adminName()) + '\'s reply', label + '. You will see the answer here.'],
+      approved: ['Approved! Waiting for the money to arrive.', label + '.'],
+      funded: ['Your money is here! Ready to stuff your envelope?', label + '.'],
+      stuffed: [leftText(v.left) + (v.left < 0 ? '' : ' left for ' + (e ? esc(e.name) : 'your event')), 'All tucked in. ' + (v.left < 0 ? esc(adminName()) + ' will sort the extra.' : 'Pick Events when you add an expense for it.')],
+      talk: [esc(adminName()) + ' wants to talk about this one', label + '.'],
+      declined: ['Not this time', label + '.']
+    };
+    const s = states[st] || states.none; const canPlan = st === 'none' || st === 'talk' || st === 'declined';
+    const form = canPlan && f.form ? '<label for="ev-name">What is the event?</label><input id="ev-name" class="field" type="text" placeholder="A birthday dinner" value="' + esc(f.name) + '" data-bind="ev.name"><label for="ev-amt">How much will you need?</label><input id="ev-amt" class="field" type="number" inputmode="decimal" placeholder="0.00" value="' + esc(f.amount) + '" data-bind="ev.amount">' + (f.err ? '<div class="err" role="alert">' + esc(f.err) + '</div>' : '') + '<div class="two"><button class="btn" data-act="ev-form">Cancel</button><button class="btn primary" data-act="ev-send"' + (S.busy ? ' disabled' : '') + '>Let ' + esc(adminName()) + ' know</button></div>' : '';
+    const action = canPlan && !f.form ? '<button class="btn primary" data-act="ev-form">Plan an event</button>' : (st === 'asked' ? '<button class="btn" data-act="ev-cancel" data-id="' + e.id + '"' + (S.busy ? ' disabled' : '') + '>Cancel my request</button>' : (st === 'funded' ? '<button class="btn primary" data-act="ev-tuck" data-id="' + e.id + '"' + (S.busy ? ' disabled' : '') + '>Tuck it in</button>' : (st === 'stuffed' ? '<button class="btn" data-act="open-env" data-id="events">Open envelope</button>' : '')));
+    return '<div class="evbox' + (st === 'none' ? ' ghost' : '') + '"><div class="evtop"><img src="' + ART.events + '" alt=""><div><div class="cap">' + esc(v.name) + '</div><div class="mid' + (st === 'stuffed' && v.left < 0 ? ' red' : '') + '" role="status">' + s[0] + '</div><div class="small">' + s[1] + '</div></div></div>' + form + action + '</div>';
   }
 
   function stuffCard() {
     const c = S.c; if (!c.queue.length) return '';
     const total = c.queue.reduce((s, q) => s + q.total, 0);
-    return '<button class="stuffcard" data-act="stuff-start"><span class="small strong">New money is here</span><span class="big">' + P(total) + ' ready to stuff</span><span class="small">Tap to count it into ' + (c.queue.length === 1 ? 'one envelope' : c.queue.length + ' envelopes') + '.</span></button>';
+    return '<button class="stuffcard" data-act="stuff-start"><img src="' + (BINDER[S.theme] || BINDER[0]) + '" alt=""><span class="stufftext"><span class="small strong">New money is here</span><span class="big">' + P(total) + ' ready to stuff</span><span class="small">Tap to count it into ' + (c.queue.length === 1 ? 'one envelope' : c.queue.length + ' envelopes') + '.</span></span></button>';
   }
 
   function stuffScreen() {
@@ -280,7 +313,9 @@
     const goal = Number(S.data.settings.savings_goal) || 100000; const pct = Math.max(0, Math.min(1, sav.balance / goal));
     const order = [1000, 500, 1000, 200, 100, 1000, 500, 50, 1000, 200];
     const notes = order.map((d, i) => { const lift = (9 - i) / 9; return '<img alt="" src="art/note-' + d + '.webp" style="left:' + (15 + ((i * 29) % 3) * 10 + ((i * 7) % 3)) + '%;top:' + (76 - lift * Math.max(0, pct * 61 - 15)) + '%;transform:rotate(' + ((((i * 47) % 9) - 4) * 5) + 'deg)">'; }).join('');
-    return '<div class="card jarcard"><div class="jar" aria-hidden="true"><img src="art/jar-back.webp" alt=""><div class="jarcash">' + (pct > 0.02 ? notes : '') + '</div><img src="art/jar-front.webp" alt=""></div><div><div class="script">Our savings jar</div><div class="big">' + P(sav.balance) + '</div><div class="small">' + Math.round(pct * 100) + '% of the ' + whole(goal) + ' goal</div></div></div>';
+    const next = CHARMS.find((c) => sav.balance < c[0]);
+    const charms = '<div class="charms">' + CHARMS.map((c) => '<img src="' + c[1] + '" alt="' + (sav.balance >= c[0] ? 'Earned: ' : 'Not yet: ') + whole(c[0]) + ' charm" class="' + (sav.balance >= c[0] ? '' : 'locked') + '">').join('') + '</div>';
+    return '<div class="card"><div class="jarcard"><div class="jar" aria-hidden="true"><img src="art/jar-back.webp" alt=""><div class="jarcash">' + (pct > 0.02 ? notes : '') + '</div><img src="art/jar-front.webp" alt=""></div><div><div class="script">Our savings jar</div><div class="big">' + P(sav.balance) + '</div><div class="small">' + Math.round(pct * 100) + '% of the ' + whole(goal) + ' goal</div></div></div>' + charms + '<div class="small">' + (next ? 'Your next charm: just ' + P(next[0] - sav.balance) + ' until you unlock the ' + next[2] + '.' : 'Every charm is earned. The jar is full.') + '</div></div>';
   }
 
   function homeScreen() {
@@ -301,7 +336,7 @@
     const c = S.c; const a = S.add; const rules = S.data.settings.guess_rules;
     const g = guessEnvelope(a.note, rules); const amt = num(a.amount);
     const lane = envById(a.unsure ? 'everyday' : a.envelope) || c.envs[0];
-    const tiles = c.envs.filter((v) => v.period !== 'event').map((v) => { const on = !a.unsure && a.envelope === v.id; return '<button class="tile' + (on ? ' on' : '') + '" style="' + (on ? 'background:' + (TINT[v.id] || '#EEE') : '') + '" data-act="pick-env" data-id="' + v.id + '" aria-pressed="' + on + '"><img src="' + (ART[v.id] || ART.bills) + '" alt=""><span class="cap">' + esc(v.name) + '</span><b>' + (v.everStuffed || v.left < 0 ? leftText(v.left) : 'Not stuffed yet') + '</b><span class="tiny">' + esc(v.hint) + '</span></button>'; }).join('');
+    const tiles = c.envs.filter((v) => v.period !== 'event' || (c.activeEvent && c.activeEvent.status === 'stuffed')).map((v) => { const on = !a.unsure && a.envelope === v.id; return '<button class="tile' + (on ? ' on' : '') + '" style="' + (on ? 'background:' + (TINT[v.id] || '#EEE') : '') + '" data-act="pick-env" data-id="' + v.id + '" aria-pressed="' + on + '"><img src="' + (ART[v.id] || ART.bills) + '" alt=""><span class="cap">' + esc(v.name) + '</span><b>' + (v.everStuffed || v.left < 0 ? leftText(v.left) : 'Not stuffed yet') + '</b><span class="tiny">' + esc(v.hint) + '</span></button>'; }).join('');
     const payIds = a.more ? c.accounts.filter((x) => x.id !== 'savings').map((x) => x.id) : ['bank', 'cash'];
     const short = { bank: 'GoTyme', cash: 'Cash', overflow: 'Overflow', mari: 'MariBank' };
     const pay = payIds.filter((i) => c.accounts.find((x) => x.id === i)).map((i) => '<button class="chip' + (a.account === i ? ' on' : '') + '" data-act="pick-acct" data-id="' + i + '" aria-pressed="' + (a.account === i) + '">' + esc(short[i] || acctName(i)) + '</button>').join('') + (a.more ? '' : '<button class="chip linkish" data-act="more-accts">Other</button>');
@@ -324,14 +359,16 @@
   }
 
   function entryRow(e, tz) {
-    const label = e.kind === 'expense' ? envName(e.envelope) + ', ' + acctName(e.account) : (e.kind === 'env_move' ? 'Envelope move' : (e.kind === 'stuff' ? 'Counted in' : (e.kind === 'send' ? 'Money sent' : e.kind)));
-    const title = e.kind === 'env_move' ? envName(e.from_envelope) + ' to ' + envName(e.to_envelope) : (e.kind === 'stuff' ? 'Stuffed ' + envName(e.envelope) : (e.kind === 'send' ? 'Money arrived' : (e.note || 'No note')));
+    const label = e.kind === 'expense' ? envName(e.envelope) + ', ' + acctName(e.account) : (e.kind === 'env_move' ? 'Envelope move' : (e.kind === 'stuff' ? 'Counted in' : (e.kind === 'send' ? 'Money sent' : (e.kind === 'transfer' ? 'Transfer' : (e.kind === 'money_in' ? 'Money in, ' + acctName(e.to_account) : (e.kind === 'writeoff' ? 'Written off, ' + acctName(e.account) : e.kind))))));
+    const title = e.kind === 'env_move' ? envName(e.from_envelope) + ' to ' + envName(e.to_envelope) : (e.kind === 'stuff' ? 'Stuffed ' + envName(e.envelope) : (e.kind === 'send' ? 'Money arrived' : (e.kind === 'transfer' ? acctName(e.from_account) + ' to ' + acctName(e.to_account) : (e.note || 'No note'))));
     return '<div class="row"><span class="dot" style="background:' + (DOT[e.envelope || e.from_envelope] || '#9AA8C7') + '"></span><div class="grow"><div class="rt">' + esc(title) + (e.unsure ? ' <span class="tag">' + esc(adminName()) + ' to sort</span>' : '') + '</div><div class="small">' + esc(label) + ', ' + esc(when(e.occurred_at, tz)) + (e.edit_note ? '. ' + esc(e.edit_note) : '') + '</div></div><b class="nowrap">' + P(e.amount) + '</b></div>';
   }
 
   function activityScreen() {
     const c = S.c; const rows = c.live.slice(0, 80);
-    return '<div class="scroll"><h1>Activity</h1>' + (rows.length ? '<div class="card list">' + rows.map((e) => entryRow(e, c.tz)).join('') + '</div>' : '<div class="card"><div class="small">Nothing yet. Your first expense will show up here.</div></div>') + '</div>';
+    const one = (e) => { const mine = e.kind === 'expense' && e.created_by === S.user.id && !e.bill_id;
+      return mine ? entryRow(e, c.tz).replace(/<\/div>$/, '<button class="mini slim" data-act="void-entry" data-id="' + e.id + '"' + (S.busy ? ' disabled' : '') + ' aria-label="Remove ' + esc(e.note || 'this expense') + '">Remove</button></div>') : entryRow(e, c.tz); };
+    return '<div class="scroll"><h1>Activity</h1>' + (rows.length ? '<div class="card list">' + rows.map(one).join('') + '</div><div class="small">Typed something wrong? Remove it and add it again.</div>' : '<div class="card"><div class="small">Nothing yet. Your first expense will show up here.</div></div>') + '</div>';
   }
 
   function envScreen() {
@@ -354,10 +391,17 @@
       (m.err ? '<div class="err" role="alert">' + esc(m.err) + '</div>' : '') +
       '<button class="btn primary" data-act="save-move"' + (S.busy ? ' disabled' : '') + '>' + (needsOk ? 'Ask ' + esc(adminName()) : 'Move it') + '</button><div class="small">Moving money never changes your bank balance and never counts as spending. ' + esc(adminName()) + ' sees every move.</div></div>';
     return '<div class="scroll"><button class="pill back" data-act="tab" data-id="home">‹ My binder</button>' +
-      '<div class="envhead"><img src="' + (ART[v.id] || ART.bills) + '" alt=""><div class="script">' + esc(v.name) + '</div><div class="huge' + (v.left < 0 ? ' red' : '') + '" role="status">' + leftText(v.left) + '</div><div class="small">' + P(v.spent) + ' spent ' + per + '. Plan ' + whole(v.plan) + '.</div></div>' +
+      pocketView(v) + '<div class="envhead"><div class="script">' + esc(v.name) + '</div><div class="huge' + (v.left < 0 ? ' red' : '') + '" role="status">' + leftText(v.left) + '</div><div class="small">' + P(v.spent) + ' spent ' + per + '. Plan ' + whole(v.plan) + '.</div></div>' +
       billList + moveCard +
       (waiting.length ? '<div class="card soft"><h2>Waiting for ' + esc(adminName()) + '</h2>' + waiting.map((r) => '<div class="row"><div class="grow"><div class="rt">' + esc(r.title) + '</div><div class="small">' + P(r.amount) + '</div></div><button class="mini" data-act="cancel-req" data-id="' + r.id + '">Cancel</button></div>').join('') + '<div class="small">Nothing moves until ' + esc(adminName()) + ' says yes.</div></div>' : '') +
       '<h2 class="script">In and out</h2><div class="card list">' + (log.length ? log.map((e) => entryRow(e, c.tz)).join('') : '<div class="small pad">Nothing yet ' + per + '.</div>') + '</div></div>';
+  }
+
+  function pocketView(v) {
+    const out = []; let rest = Math.max(0, v.left); [1000, 500, 200, 100, 50, 20].forEach((d) => { while (rest >= d && out.length < 40) { out.push(d); rest -= d; } });
+    const shown = out.slice(0, 7).reverse(); const fill = Math.min(1, v.plan ? Math.max(0, v.left) / v.plan : (v.left > 0 ? 1 : 0));
+    const notes = shown.map((d, i) => { const layer = shown.length - 1 - i; const side = layer % 2 ? 1 : -1; return '<img class="pnote" alt="" src="art/note-' + d + '.webp" style="left:' + (13.33 + side * layer * 0.9) + '%;top:' + Math.max(1, 13 - 7 * fill - layer * 1.3) + '%;transform:rotate(' + (side * layer * 1.7) + 'deg)">'; }).join('');
+    return '<div class="pocket"><img src="art/pocket-empty-' + v.id + '.webp" alt="">' + notes + (shown.length ? '' : '<div class="pempty">' + (v.left < 0 ? 'Overspent.' : (v.everStuffed ? 'Nothing left in here.' : 'Not stuffed yet.')) + '</div>') + '<img class="pfront" src="art/pocket-front-' + v.id + '.webp" alt=""></div>';
   }
 
   function askScreen() {
@@ -372,10 +416,45 @@
       (mine.length ? '<div class="card"><h2>Your requests</h2>' + mine.map((r) => '<div class="row"><div class="grow"><div class="rt">' + esc(r.title) + '</div><div class="small deep">' + esc(label[r.status] || r.status) + (r.answer_note ? '. ' + esc(r.answer_note) : '') + '</div></div><b class="nowrap">' + P(r.amount) + '</b></div>').join('') + '</div>' : '') + '</div>';
   }
 
-  function moreScreen() {
-    return '<div class="scroll"><h1>More</h1><div class="card"><div class="small">The weekly balance check and planning an event are coming in the next update.</div></div>' +
-      (isAdmin() ? '<button class="btn" data-act="view" data-id="dash">Back to my dashboard</button>' : '') +
-      '<button class="btn" data-act="reload">Refresh</button><button class="btn" data-act="signout">Sign out</button><div class="small">Signed in as ' + esc(S.me.display_name) + '.</div></div>';
+  // ---------- weekly balance check ----------
+  function gapsNow() {
+    const k = S.chk; const c = S.c;
+    return c.accounts.map((a) => { const n = num(k.vals[a.id]); if (n === null) return null; const d = r2(n - a.balance);
+      const waiting = S.data.requests.find((r) => r.kind === 'gap' && r.status === 'open' && r.payload && r.payload.account === a.id);
+      return { a: a, typed: n, d: d, waiting: d !== 0 && !!waiting, open: d !== 0 && !waiting }; }).filter((x) => x);
+  }
+  const gapText = (d) => P(Math.abs(d)) + (d < 0 ? ' short' : ' extra');
+
+  function checkScreen() {
+    const k = S.chk; const c = S.c; const rows = k.done ? gapsNow() : [];
+    const fields = c.accounts.map((a) => '<label for="chk-' + a.id + '">' + esc(a.id === 'cash' ? 'Cash you counted' : a.name + ' shows') + '</label><input id="chk-' + a.id + '" class="field" type="number" inputmode="decimal" placeholder="0.00" value="' + esc(k.vals[a.id] || '') + '" data-chk="' + a.id + '">').join('');
+    const openN = rows.filter((r) => r.open).length, waitN = rows.filter((r) => r.waiting).length, okN = rows.filter((r) => r.d === 0).length;
+    const title = !rows.length ? '' : (openN ? 'Something is off' : (waitN ? 'Saved for review' : (okN === c.accounts.length ? 'Everything matches' : okN + ' of ' + c.accounts.length + ' balances match')));
+    const summary = [openN ? openN + (openN === 1 ? ' needs a look' : ' need a look') : '', waitN ? waitN + ' waiting for review' : '', okN ? okN + (okN === 1 ? ' matches' : ' match') : ''].filter((x) => x).join(', ');
+    const card = (r) => { const a = r.a; const open = k.open === a.id; const short = r.d < 0; const mag = Math.abs(r.d);
+      const color = r.d === 0 ? '#2F8F5B' : (r.waiting ? '#6B7BA6' : (short ? '#C0392B' : '#D9822B'));
+      const status = r.d === 0 ? 'Matches' : (r.waiting ? 'Waiting for review' : gapText(r.d));
+      const fx = r.open && k.fix && k.fix.acct === a.id ? k.fix : null;
+      const mate = r.open ? rows.find((o) => o.a.id !== a.id && o.open && o.d * r.d < 0 && Math.abs(o.d + r.d) <= Math.max(20, mag * 0.02)) : null;
+      const hAmt = mate ? Math.min(mag, Math.abs(mate.d)) : 0; const hFrom = mate ? (short ? a : mate.a) : null; const hTo = mate ? (short ? mate.a : a) : null;
+      let body = '';
+      if (open) {
+        body = '<div class="chkbody"><div class="line"><span>You counted</span><b>' + P(r.typed) + '</b></div><div class="line"><span>The app has</span><b>' + P(a.balance) + '</b></div><div class="line"><span>Difference</span><b class="' + (r.d === 0 ? '' : (short ? 'red' : 'amberx')) + '">' + (r.d === 0 ? P(0) : gapText(r.d)) + '</b></div>';
+        if (r.open && mag >= 1000 && mag >= Math.abs(a.balance) * 0.2) body += '<div class="note">That is a big difference. Let us double check the amount together before making any changes.</div>';
+        if (mate && !fx) body += '<div class="card soft tight"><div class="small strong">This looks like a transfer. Did ' + P(hAmt) + ' move from ' + esc(hFrom.name) + ' to ' + esc(hTo.name) + '?</div><button class="btn primary" data-act="chk-transfer" data-from="' + hFrom.id + '" data-to="' + hTo.id + '" data-amt="' + hAmt + '"' + (S.busy ? ' disabled' : '') + '>Yes, record that transfer</button></div>';
+        if (r.open && !fx) body += '<button class="btn primary" data-act="chk-recount" data-id="' + a.id + '">Count again</button>' + (short && a.id !== 'savings' ? '<button class="btn" data-act="chk-expense" data-id="' + a.id + '">Add a missing expense</button>' : '') + (!short ? '<button class="btn" data-act="chk-fix" data-id="' + a.id + '" data-kind="in">Add missing money in</button>' : '') + '<button class="btn" data-act="chk-fix" data-id="' + a.id + '" data-kind="transfer">Record a transfer</button><button class="btn" data-act="chk-review" data-id="' + a.id + '"' + (S.busy ? ' disabled' : '') + '>Save for ' + esc(adminName()) + ' to review</button>';
+        if (fx && fx.kind === 'transfer') body += '<div class="card soft tight"><div class="small strong">' + (short ? 'Where did the money go?' : 'Where did the money come from?') + '</div><div class="chips">' + c.accounts.filter((o) => o.id !== a.id).map((o) => '<button class="chip' + (fx.other === o.id ? ' on' : '') + '" data-act="chk-other" data-id="' + o.id + '" aria-pressed="' + (fx.other === o.id) + '">' + esc(o.name) + '</button>').join('') + '</div><label for="fix-amt">How much moved</label><input id="fix-amt" class="field" type="number" inputmode="decimal" value="' + esc(fx.amount) + '" data-fix="amount">' + (fx.err ? '<div class="err" role="alert">Pick the other account and type an amount.</div>' : '') + '<div class="two"><button class="btn" data-act="chk-fix-cancel">Cancel</button><button class="btn primary" data-act="chk-fix-save"' + (S.busy ? ' disabled' : '') + '>Save transfer</button></div></div>';
+        if (fx && fx.kind === 'in') body += '<div class="card soft tight"><div class="small strong">Money that came in and was never logged</div><label for="fix-amt">How much</label><input id="fix-amt" class="field" type="number" inputmode="decimal" value="' + esc(fx.amount) + '" data-fix="amount"><label for="fix-note">Where it came from</label><input id="fix-note" class="field" type="text" placeholder="Refund, gift" value="' + esc(fx.note) + '" data-fix="note">' + (fx.err ? '<div class="err" role="alert">Type an amount first.</div>' : '') + '<div class="two"><button class="btn" data-act="chk-fix-cancel">Cancel</button><button class="btn primary" data-act="chk-fix-save"' + (S.busy ? ' disabled' : '') + '>Save money in</button></div></div>';
+        if (r.waiting) body += '<div class="small deep strong">Saved for ' + esc(adminName()) + ' to review. Nothing has been changed.</div><button class="btn" data-act="chk-recount" data-id="' + a.id + '">Count again</button>';
+        body += '</div>';
+      }
+      return '<div class="chkrow"><button class="chkhead" data-act="chk-open" data-id="' + a.id + '" aria-expanded="' + open + '"><span class="dot" style="background:' + color + '"></span><span class="grow rt">' + esc(a.name) + '</span><span class="small strong" style="color:' + color + '">' + status + '</span><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#50608A" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" style="transform:rotate(' + (open ? 180 : 0) + 'deg)"><path d="M6 9l6 6 6-6"/></svg></button>' + body + '</div>'; };
+    const rec = k.recorded.map((id) => c.live.find((e) => e.id === id)).filter((e) => e);
+    return '<div class="scroll"><h1>Balance check</h1><div class="small">Once a week, open GoTyme, count your cash, and type what you see. Leave a box empty to skip it.</div>' +
+      '<div class="card">' + fields + '<div class="small">The app keeps its own numbers hidden until you check, so your count is your own.</div><button class="btn primary" data-act="chk-run"' + (S.busy ? ' disabled' : '') + '>Check</button></div>' +
+      (rows.length ? '<div class="card" role="status"><div class="script">' + title + '</div><div class="small strong">' + summary + '</div>' + rows.map(card).join('') + '<div class="small">Nothing changes until you choose. Tap an account to see what you can do.</div></div>' : '') +
+      (rec.length ? '<div class="card"><h2>Recorded just now</h2>' + rec.map((e) => '<div class="row"><div class="grow"><div class="rt">' + esc(e.kind === 'transfer' ? acctName(e.from_account) + ' to ' + acctName(e.to_account) : 'Money in to ' + acctName(e.to_account)) + '</div><div class="small">' + P(e.amount) + '</div></div><button class="mini" data-act="void-entry" data-id="' + e.id + '"' + (S.busy ? ' disabled' : '') + '>Undo</button></div>').join('') + '</div>' : '') +
+      '<div class="card"><div class="small">Signed in as ' + esc(S.me.display_name) + '.</div>' + (isAdmin() ? '<button class="btn" data-act="view" data-id="dash">Back to my dashboard</button>' : '') + '<div class="two"><button class="btn" data-act="reload">Refresh</button><button class="btn" data-act="signout">Sign out</button></div></div></div>';
   }
 
   // ---------- the dashboard ----------
@@ -384,15 +463,20 @@
     const unsure = c.live.filter((e) => e.unsure && e.kind === 'expense');
     const open = S.data.requests.filter((r) => r.status === 'open');
     const envOpts = c.envs.filter((v) => v.period !== 'event');
-    const items = unsure.map((e) => '<div class="ritem"><div class="rkind"><span class="dot" style="background:#D9A441"></span>NOT SURE EXPENSE</div><div class="rtitle">' + esc(e.note || 'No note') + ', ' + P(e.amount) + '</div><div class="rsub">Added ' + esc(when(e.occurred_at, tz)) + '. It sits in ' + esc(envName(e.envelope)) + ' for now.</div><div class="ropts">' + envOpts.map((v) => '<button class="dbtn" data-act="sort-entry" data-id="' + e.id + '" data-env="' + v.id + '">Put in ' + esc(v.name) + '</button>').join('') + '</div></div>')
-      .concat(open.map((r) => {
+    const evAsk = c.events.filter((e) => e.status === 'asked').map((e) => '<div class="ritem"><div class="rkind"><span class="dot" style="background:#D9A441"></span>EVENT REQUEST</div><div class="rtitle">' + esc(e.name) + ', ' + P(e.asked) + '</div><div class="rsub">Asked ' + esc(when(e.created_at, tz)) + '. Nothing moves until you answer.</div><div class="ropts"><button class="dbtn primary" data-act="ev-answer" data-id="' + e.id + '" data-status="approved">Approve ' + P(e.asked) + '</button><button class="dbtn" data-act="ev-answer" data-id="' + e.id + '" data-status="talk">Let us talk</button><button class="dbtn" data-act="ev-answer" data-id="' + e.id + '" data-status="declined">Decline</button></div></div>');
+    const evEnv = c.envs.find((v) => v.id === 'events'); const act = c.activeEvent;
+    const evOver = act && act.status === 'stuffed' && evEnv && evEnv.left < 0 ? ['<div class="ritem"><div class="rkind"><span class="dot" style="background:#B5471B"></span>ENVELOPE OVER</div><div class="rtitle">' + esc(act.name) + ' is ' + P(-evEnv.left) + ' over</div><div class="rsub">Approved ' + P(act.approved) + '. The extra came out of money that was not in an envelope.</div><div class="ropts"><button class="dbtn primary" data-act="ev-cover" data-amt="' + (-evEnv.left) + '">Take it from Extras</button><button class="dbtn" data-act="ev-close" data-id="' + act.id + '">Leave it and close the event</button></div></div>'] : [];
+    const gaps = S.data.requests.filter((r) => r.kind === 'gap' && r.status === 'open').map((r) => { const short = r.payload && r.payload.d < 0;
+      return '<div class="ritem"><div class="rkind"><span class="dot" style="background:#B5471B"></span>BALANCE GAP</div><div class="rtitle">' + esc(r.title) + '</div><div class="rsub">Counted ' + P(r.payload.counted) + ' on ' + esc(when(r.created_at, tz)) + '. The app had ' + P(r.payload.expected) + '. No balance has changed.</div><div class="ropts"><button class="dbtn primary" data-act="answer" data-id="' + r.id + '" data-status="talk">Ask about it</button>' + (short ? '<button class="dbtn" data-act="gap-fix" data-id="' + r.id + '" data-how="expense">Add the missing expense</button>' : '') + '<button class="dbtn" data-act="gap-fix" data-id="' + r.id + '" data-how="writeoff">Write it off</button></div></div>'; });
+    const items = evAsk.concat(evOver, gaps, unsure.map((e) => '<div class="ritem"><div class="rkind"><span class="dot" style="background:#D9A441"></span>NOT SURE EXPENSE</div><div class="rtitle">' + esc(e.note || 'No note') + ', ' + P(e.amount) + '</div><div class="rsub">Added ' + esc(when(e.occurred_at, tz)) + '. It sits in ' + esc(envName(e.envelope)) + ' for now.</div><div class="ropts">' + envOpts.map((v) => '<button class="dbtn" data-act="sort-entry" data-id="' + e.id + '" data-env="' + v.id + '">Put in ' + esc(v.name) + '</button>').join('') + '</div></div>')
+      , open.filter((r) => r.kind !== 'gap').map((r) => {
         const kind = r.kind === 'move' ? 'MOVE NEEDS YOUR OK' : (r.kind === 'extra' ? 'EXTRA REQUEST' : 'REQUEST');
         return '<div class="ritem"><div class="rkind"><span class="dot" style="background:#D9A441"></span>' + kind + '</div><div class="rtitle">' + esc(r.title) + (r.amount ? ', ' + P(r.amount) : '') + '</div><div class="rsub">Asked ' + esc(when(r.created_at, tz)) + '. Nothing happens until you answer.</div><div class="ropts"><button class="dbtn primary" data-act="answer" data-id="' + r.id + '" data-status="approved">Approve</button><button class="dbtn" data-act="answer" data-id="' + r.id + '" data-status="talk">Let us talk</button><button class="dbtn" data-act="answer" data-id="' + r.id + '" data-status="declined">Decline</button></div></div>';
       }));
     const total = r2(c.accounts.reduce((a, x) => a + x.balance, 0));
     const sendCard = '<section class="dcard"><h2>Send money</h2><div class="rsub">Log each send here once it is on its way. It lands in GoTyme Checking and shows up in the binder as money ready to stuff.</div>' +
       '<div class="sendbox"><div><div class="rkind">SUGGESTED THIS WEEK</div><div class="rtitle">' + P(c.suggestSend) + '</div><div class="rsub">' + (c.weekNeed ? 'Needed: ' + c.needs.filter((n) => !n.later && n.need > 0).map((n) => esc(envName(n.id)) + ' ' + P(n.need)).join(', ') + '. ' : 'Nothing is needed this week. ') + P(c.pool) + ' is already there and not in an envelope.</div></div>' +
-      '<div class="sendform"><label for="send-amt">Pesos received</label><input id="send-amt" type="number" inputmode="decimal" placeholder="0.00" value="' + esc(S.send.amount) + '" data-bind="send.amount"><button class="dbtn primary" data-act="log-send"' + (S.busy ? ' disabled' : '') + '>Log this send</button></div></div>' +
+      '<div class="sendform"><label for="send-amt">Pesos received</label><input id="send-amt" type="number" inputmode="decimal" placeholder="0.00" value="' + esc(S.send.amount) + '" data-bind="send.amount"><label class="sr" for="send-for">What it is for</label><select id="send-for" data-bind="send.purpose"><option value="">Weekly money</option>' + c.events.filter((e) => e.status === 'approved').map((e) => '<option value="' + e.id + '"' + (S.send.purpose === e.id ? ' selected' : '') + '>Event: ' + esc(e.name) + ', ' + P(e.approved) + '</option>').join('') + '</select><button class="dbtn primary" data-act="log-send"' + (S.busy ? ' disabled' : '') + '>Log this send</button></div></div>' +
       (S.send.err ? '<div class="err" role="alert">' + esc(S.send.err) + '</div>' : '') +
       '<div class="line top"><span class="rsub">Testing tools. These only affect stuffing and logged sends.</span><span class="dacts"><button class="dbtn" data-act="reset-stuff"' + (S.busy ? ' disabled' : '') + '>Reset stuffing</button><button class="dbtn" data-act="undo-send"' + (S.busy ? ' disabled' : '') + '>Undo last send</button></span></div></section>';
     const lanes = envOpts.map((v) => { const cap = v.plan + v.moved; const scale = Math.max(cap, v.spent, 1); const within = Math.min(v.spent, cap) / scale * 100; const over = Math.max(0, v.spent - cap) / scale * 100;
@@ -400,7 +484,7 @@
     const recent = c.live.slice(0, 25).map((e) => '<tr><td>' + esc(when(e.occurred_at, tz)) + '</td><td>' + esc(e.kind === 'env_move' ? envName(e.from_envelope) + ' to ' + envName(e.to_envelope) : (e.kind === 'stuff' ? 'Stuffed ' + envName(e.envelope) : (e.kind === 'send' ? 'Send logged' : (e.note || 'No note')))) + (e.edit_note ? '<div class="rsub">' + esc(e.edit_note) + '</div>' : '') + '</td><td class="r">' + P(e.amount) + '</td><td>' + (e.kind === 'expense' ? '<label class="sr" for="mv-' + e.id + '">Envelope</label><select id="mv-' + e.id + '" data-change="move-entry" data-id="' + e.id + '">' + envOpts.map((v) => '<option value="' + v.id + '"' + (e.envelope === v.id ? ' selected' : '') + '>' + esc(v.name) + '</option>').join('') + '</select>' : (e.kind === 'env_move' ? 'Move' : '')) + '</td><td>' + esc(acctName(e.account)) + '</td></tr>').join('');
     return '<div class="dwrap"><header class="dhead"><div><div class="brand">April\'s Binder</div><h1>' + esc(S.me.display_name) + '\'s dashboard</h1><div class="rsub">' + esc(new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })) + '</div></div><div class="dacts"><button class="dbtn" data-act="view" data-id="april">See the binder view</button><button class="dbtn" data-act="reload">Refresh</button><button class="dbtn" data-act="signout">Sign out</button></div></header>' +
       '<section class="dcard"><div class="line"><h2>Review</h2><b class="amber">' + (items.length ? items.length + (items.length === 1 ? ' item open' : ' items open') : 'All clear') + '</b></div>' + (items.length ? '<div class="rgrid">' + items.join('') + '</div>' : '<div class="rsub">Nothing needs you right now.</div>') + '</section>' +
-      sendCard + '<div class="dgrid"><section class="dcard"><h2>Plan against actual</h2>' + lanes + '</section>' +
+      sendCard + '<div class="dgrid"><section class="dcard"><h2>Plan against actual</h2>' + lanes + (act && evEnv ? '<div class="lane"><div class="line"><b>Event: ' + esc(act.name) + '</b><span>' + esc(act.status) + '</span></div><div class="rsub">' + (act.status === 'stuffed' ? leftText(evEnv.left) + ' of ' + P(act.approved) : 'Asked ' + P(act.asked)) + '</div>' + (act.status === 'stuffed' ? '<div class="ropts"><button class="dbtn" data-act="ev-close" data-id="' + act.id + '">Close this event</button></div>' : '') + '</div>' : '') + '</section>' +
       '<section class="dcard"><h2>Account balances</h2>' + c.accounts.map((a) => '<div class="line"><span>' + esc(a.name) + '</span><b>' + P(a.balance) + '</b></div>').join('') + '<div class="line top"><b>Total</b><b>' + P(total) + '</b></div><div class="rsub">Starting balances plus every entry since. Nothing here is typed over.</div></section></div>' +
       '<section class="dcard"><h2>Recent activity</h2>' + (recent ? '<div class="tablewrap"><table><thead><tr><th>When</th><th>What</th><th class="r">Amount</th><th>Envelope</th><th>Paid from</th></tr></thead><tbody>' + recent + '</tbody></table></div><div class="rsub">Changing an envelope here moves the expense and tells April you moved it.</div>' : '<div class="rsub">No entries yet.</div>') + '</section>' +
       '<section class="dcard"><h2>Change log, visible to ' + esc((S.data.profiles.find((p) => p.role === 'april') || {}).display_name || 'both of you') + '</h2>' + (S.data.log.length ? S.data.log.slice(0, 15).map((l) => '<div class="line"><span>' + esc(l.text) + '</span><span class="rsub nowrap">' + esc(when(l.at, tz)) + '</span></div>').join('') : '<div class="rsub">Nothing yet.</div>') + '</section></div>';
@@ -415,7 +499,7 @@
     else if (!S.me) html = shell(notMember());
     else if (isAdmin() && !showAprilView()) html = shell(dashScreen());
     else {
-      const body = S.tab === 'stuff' && S.stuff ? stuffScreen() : S.tab === 'add' ? addScreen() : S.tab === 'activity' ? activityScreen() : S.tab === 'env' ? envScreen() : S.tab === 'ask' ? askScreen() : S.tab === 'more' ? moreScreen() : homeScreen();
+      const body = S.tab === 'stuff' && S.stuff ? stuffScreen() : S.tab === 'add' ? addScreen() : S.tab === 'activity' ? activityScreen() : S.tab === 'env' ? envScreen() : S.tab === 'ask' ? askScreen() : S.tab === 'check' ? checkScreen() : homeScreen();
       html = shell(body, aprilNav());
     }
     const sc = root.querySelector('.scroll'); const keep = sc ? sc.scrollTop : 0; const sameTab = root.getAttribute('data-tab') === S.tab;
@@ -445,6 +529,66 @@
 
   // ---------- actions ----------
   const acts = {
+    'ev-form'() { S.ev.form = !S.ev.form; S.ev.err = ''; render(); },
+    'ev-send'() {
+      const f = S.ev; const v = num(f.amount);
+      if (!f.name.trim() || v === null || v <= 0) { f.err = 'Add a name and an amount.'; render(); return; }
+      run(async () => { await S.api.addEvent({ name: f.name.trim(), asked: r2(v) }); await refresh(); S.ev = { form: false, name: '', amount: '', err: '' }; });
+    },
+    'ev-cancel'(el) { run(async () => { await S.api.updateEvent(el.dataset.id, { status: 'cancelled' }); await refresh(); }); },
+    'ev-tuck'(el) {
+      const e = S.c.events.find((x) => x.id === el.dataset.id); if (!e) return;
+      run(async () => { await S.api.addEntry({ kind: 'stuff', amount: Number(e.approved), envelope: 'events', note: e.name, event_id: S.api.demo ? undefined : e.id }); await S.api.updateEvent(e.id, { status: 'stuffed' }); flip(3); await refresh(); });
+    },
+    'ev-answer'(el) {
+      const e = S.c.events.find((x) => x.id === el.dataset.id); const status = el.dataset.status; if (!e) return;
+      run(async () => {
+        await S.api.updateEvent(e.id, { status: status, approved: status === 'approved' ? Number(e.asked) : null, answered_by: S.user.id, answered_at: new Date().toISOString() });
+        await S.api.addLog({ text: (status === 'approved' ? 'Approved: ' : (status === 'talk' ? 'Let us talk about: ' : 'Not this time: ')) + e.name + ', ' + P(e.asked) + '.' });
+        await refresh();
+      });
+    },
+    'ev-close'(el) { run(async () => { const e = S.c.events.find((x) => x.id === el.dataset.id); await S.api.updateEvent(el.dataset.id, { status: 'closed' }); await S.api.addLog({ text: (e ? e.name : 'The event') + ' is closed.' }); await refresh(); }); },
+    'ev-cover'(el) { const amt = r2(Number(el.dataset.amt)); run(async () => { await S.api.addEntry({ kind: 'env_move', amount: amt, from_envelope: 'extras', to_envelope: 'events', note: 'Covered by ' + S.me.display_name }); await S.api.addLog({ text: P(amt) + ' moved from Extras to cover the event.' }); await refresh(); }); },
+    'void-entry'(el) { run(async () => { await S.api.updateEntry(el.dataset.id, { voided: true }); S.chk.recorded = S.chk.recorded.filter((x) => x !== el.dataset.id); await refresh(); }); },
+    'chk-run'() {
+      const k = S.chk; const rows = S.c.accounts.filter((a) => num(k.vals[a.id]) !== null);
+      if (!rows.length) { S.error = 'Type at least one balance first.'; render(); return; }
+      run(async () => {
+        const counted = {}, expected = {}; rows.forEach((a) => { counted[a.id] = num(k.vals[a.id]); expected[a.id] = a.balance; });
+        await S.api.addCheck({ counted: counted, expected: expected });
+        k.done = true; const first = gapsNow().find((r) => r.open); k.open = first ? first.a.id : ''; k.fix = null;
+      });
+    },
+    'chk-open'(el) { const k = S.chk; k.open = k.open === el.dataset.id ? '' : el.dataset.id; k.fix = null; render(); },
+    'chk-recount'(el) { const k = S.chk; k.vals[el.dataset.id] = ''; k.done = false; k.fix = null; render(); const f = document.getElementById('chk-' + el.dataset.id); if (f) f.focus(); },
+    'chk-expense'(el) { const id = el.dataset.id; S.add.account = id; S.add.more = id !== 'bank' && id !== 'cash'; S.tab = 'add'; render(); },
+    'chk-fix'(el) { const r = gapsNow().find((x) => x.a.id === el.dataset.id); S.chk.fix = { acct: el.dataset.id, kind: el.dataset.kind, other: '', amount: String(Math.abs(r.d)), note: '', err: false }; render(); },
+    'chk-other'(el) { S.chk.fix.other = el.dataset.id; S.chk.fix.err = false; render(); },
+    'chk-fix-cancel'() { S.chk.fix = null; render(); },
+    'chk-fix-save'() {
+      const k = S.chk; const fx = k.fix; const v = num(fx.amount); const r = gapsNow().find((x) => x.a.id === fx.acct); const short = r && r.d < 0;
+      if (v === null || v <= 0 || (fx.kind === 'transfer' && !fx.other)) { fx.err = true; render(); return; }
+      run(async () => {
+        const e = fx.kind === 'transfer' ? await S.api.addEntry({ kind: 'transfer', amount: r2(v), from_account: short ? fx.acct : fx.other, to_account: short ? fx.other : fx.acct, note: '' })
+          : await S.api.addEntry({ kind: 'money_in', amount: r2(v), to_account: fx.acct, note: fx.note.trim() || 'Money in' });
+        k.recorded.unshift(e.id); k.fix = null; await refresh();
+      });
+    },
+    'chk-transfer'(el) { const d = el.dataset; run(async () => { const e = await S.api.addEntry({ kind: 'transfer', amount: r2(Number(d.amt)), from_account: d.from, to_account: d.to, note: '' }); S.chk.recorded.unshift(e.id); await refresh(); }); },
+    'chk-review'(el) {
+      const r = gapsNow().find((x) => x.a.id === el.dataset.id); if (!r) return;
+      run(async () => { await S.api.addRequest({ kind: 'gap', title: r.a.name + ' is ' + gapText(r.d), amount: Math.abs(r.d), payload: { account: r.a.id, counted: r.typed, expected: r.a.balance, d: r.d } }); await refresh(); });
+    },
+    'gap-fix'(el) {
+      const r = S.data.requests.find((x) => x.id === el.dataset.id); if (!r) return; const p = r.payload; const amt = r2(Math.abs(p.d)); const name = acctName(p.account);
+      run(async () => {
+        if (el.dataset.how === 'expense') { await S.api.addEntry({ kind: 'expense', amount: amt, note: 'Missing expense', envelope: 'everyday', account: p.account, unsure: true }); await S.api.addLog({ text: 'Added a ' + P(amt) + ' expense for the ' + name + ' gap. It needs a name and an envelope.' }); }
+        else { if (p.d < 0) await S.api.addEntry({ kind: 'writeoff', amount: amt, account: p.account, note: 'Unexplained, written off' }); else await S.api.addEntry({ kind: 'money_in', amount: amt, to_account: p.account, note: 'Unexplained, written off' }); await S.api.addLog({ text: 'Wrote off ' + P(amt) + ' on ' + name + '. It matches the count now.' }); }
+        await S.api.updateRequest(r.id, { status: 'done', answered_by: S.user.id, answered_at: new Date().toISOString() });
+        await refresh();
+      });
+    },
     'stuff-start'() { if (!S.c.queue.length) return; S.stuff = { queue: S.c.queue.slice(), i: 0, counted: [] }; S.tab = 'stuff'; render(); },
     sound() { S.sound = !S.sound; store.set('binder-sound', S.sound ? '1' : '0'); render(); },
     'stuff-note'(el) { const st = S.stuff; st.counted.push(+el.dataset.id); flip(1); render(); },
@@ -456,7 +600,13 @@
       const v = num(S.send.amount);
       if (v === null || v <= 0) { S.send.err = 'Type the pesos received.'; render(); return; }
       S.send.err = '';
-      run(async () => { await S.api.addEntry({ kind: 'send', amount: r2(v), to_account: 'bank', note: 'Sent by ' + S.me.display_name }); await S.api.addLog({ text: P(v) + ' is on the way. It will be ready to stuff.' }); await refresh(); S.send = { amount: '', err: '' }; });
+      run(async () => {
+        const ev = S.c.events.find((e) => e.id === S.send.purpose && e.status === 'approved');
+        await S.api.addEntry({ kind: 'send', amount: r2(v), to_account: 'bank', note: ev ? 'For ' + ev.name : 'Sent by ' + S.me.display_name, event_id: ev && !S.api.demo ? ev.id : undefined });
+        if (ev) { await S.api.updateEvent(ev.id, { status: 'funded' }); await S.api.addLog({ text: 'The money for ' + ev.name + ' is on the way.' }); }
+        else await S.api.addLog({ text: P(v) + ' is on the way. It will be ready to stuff.' });
+        await refresh(); S.send = { amount: '', purpose: '', err: '' };
+      });
     },
     'reset-stuff'() { run(async () => { const rows = S.c.live.filter((e) => e.kind === 'stuff'); for (const e of rows) await S.api.updateEntry(e.id, { voided: true }); await refresh(); }); },
     'undo-send'() { run(async () => { const e = S.c.live.find((x) => x.kind === 'send'); if (e) await S.api.updateEntry(e.id, { voided: true }); await refresh(); }); },
@@ -525,7 +675,8 @@
       const r = S.data.requests.find((x) => x.id === el.dataset.id); const status = el.dataset.status; if (!r) return;
       run(async () => {
         if (status === 'approved' && r.kind === 'move' && r.payload) await S.api.addEntry({ kind: 'env_move', amount: Number(r.amount), from_envelope: r.payload.from, to_envelope: r.payload.to, note: 'Approved by ' + S.me.display_name });
-        await S.api.updateRequest(r.id, { status: status, answered_by: S.user.id, answered_at: new Date().toISOString() });
+        await S.api.updateRequest(r.id, r.kind === 'gap' ? { answer_note: 'Asked about it', answered_by: S.user.id, answered_at: new Date().toISOString() } : { status: status, answered_by: S.user.id, answered_at: new Date().toISOString() });
+        if (r.kind === 'gap') { await S.api.addLog({ text: 'Question about ' + r.title + '. Do you remember what it was?' }); await refresh(); return; }
         const word = status === 'approved' ? 'Approved' : (status === 'talk' ? 'Let us talk about' : 'Not this time for');
         await S.api.addLog({ text: word + ': ' + r.title + (r.amount ? ', ' + P(r.amount) : '') + '.', request_id: S.api.demo ? undefined : r.id });
         await refresh();
@@ -540,7 +691,10 @@
       const fn = acts[el.dataset.act]; if (fn) fn(el);
     });
     root.addEventListener('input', (ev) => {
-      const el = ev.target; if (!el.dataset || !el.dataset.bind) return;
+      const el = ev.target; if (!el.dataset) return;
+      if (el.dataset.chk) { S.chk.vals[el.dataset.chk] = el.value; if (S.chk.done) { S.chk.done = false; } return; }
+      if (el.dataset.fix && S.chk.fix) { S.chk.fix[el.dataset.fix] = el.value; return; }
+      if (!el.dataset.bind) return;
       setPath(el.dataset.bind, el.value);
       if (el.dataset.live === 'add') {
         const a = S.add; const g = guessEnvelope(a.note, S.data.settings.guess_rules);
@@ -550,7 +704,9 @@
       }
     });
     root.addEventListener('change', (ev) => {
-      const el = ev.target; if (!el.dataset || el.dataset.change !== 'move-entry') return;
+      const el = ev.target; if (!el.dataset) return;
+      if (el.dataset.bind === 'send.purpose') { S.send.purpose = el.value; return; }
+      if (el.dataset.change !== 'move-entry') return;
       const e = S.data.entries.find((x) => x.id === el.dataset.id); const env = el.value; if (!e || e.envelope === env) return;
       run(async () => {
         await S.api.updateEntry(e.id, { envelope: env, unsure: false, edit_note: 'Moved to ' + envName(env) + ' by ' + S.me.display_name, edited_by: S.user.id, edited_at: new Date().toISOString() });
