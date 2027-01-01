@@ -269,6 +269,7 @@
     const vars = isAdmin() && !showAprilView() ? '' : ['ground', 'main', 'soft', 'accent', 'strong', 'deep', 'line'].map((k) => '--' + k + ':' + t[k]).join(';');
     return '<div class="' + (isAdmin() && !showAprilView() ? 'dash' : 'binder') + '" style="' + vars + '">' +
       (S.api && S.api.demo ? '<div class="demo">Demo with made up numbers. Nothing is saved.</div>' : '') +
+      (isAdmin() && showAprilView() ? '<div class="viewbar"><span>You are looking at the binder view.</span><button data-act="view" data-id="dash">Back to my dashboard</button></div>' : '') +
       (S.error ? '<div class="err" role="alert">' + esc(S.error) + '</div>' : '') +
       inner + (nav || '') + '</div>';
   }
