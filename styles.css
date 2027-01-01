@@ -92,3 +92,23 @@ th{text-align:left;font-size:12px;color:#55636B;padding:8px 10px;border-bottom:2
 .r{text-align:right}th.r{text-align:right}
 select{min-height:40px;border:1px solid #C9D0C6;border-radius:10px;padding:0 10px;font-size:14px;background:#FFF;color:#0F1E2C}
 @media (prefers-reduced-motion: no-preference){.tile,.chip,.envrow{transition:background-color .15s,border-color .15s}}
+
+.faint{color:#50608A}
+.stuffcard{width:100%;border:0;border-radius:24px;padding:18px 20px;display:flex;flex-direction:column;gap:4px;text-align:left;color:#16264A;background:var(--accent);box-shadow:0 3px 0 var(--strong)}
+.tray{display:flex;gap:8px}
+.stack{flex:1;min-width:0;min-height:76px;padding:8px 4px;border-radius:16px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;color:#16264A;background:#FFF;border:2px solid var(--line);font-size:12px;font-weight:800}
+.stack img{width:100%;max-width:78px;aspect-ratio:880/380;object-fit:cover;border-radius:3px;box-shadow:0 2px 0 rgba(22,38,74,.25),0 4px 0 rgba(22,38,74,.12)}
+.stack.done{opacity:.45}
+.pocket{position:relative;width:100%;aspect-ratio:3/2;filter:drop-shadow(0 8px 10px rgba(22,38,74,.18))}
+.pocket>img:first-child,.pocket .pfront{position:absolute;inset:0;width:100%;height:100%}
+.pocket .pfront{pointer-events:none}
+.pnote{position:absolute;width:73.33%;aspect-ratio:880/380;object-fit:cover;filter:drop-shadow(0 1px 2px rgba(22,38,74,.45))}
+.pempty{position:absolute;left:0;right:0;top:16%;text-align:center;font-size:14px;font-weight:700;color:#3D4A6B}
+.tucked{text-align:center;color:var(--deep)}
+.two{display:flex;gap:10px}.two .btn{flex:1}
+.textlink.center{align-self:center;text-decoration:none}
+.sendbox{display:flex;flex-wrap:wrap;gap:18px;align-items:flex-end;justify-content:space-between}
+.sendform{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end}
+.sendform label{width:100%;font-size:13px;font-weight:700}
+.sendform input{min-height:44px;border:1px solid #C9D0C6;border-radius:12px;padding:0 12px;font-size:16px;font-weight:700;width:170px;color:#0F1E2C;background:#FFF}
+@media (prefers-reduced-motion: no-preference){.pnote{transition:top .3s ease,left .3s ease,transform .3s ease}.pnote.drop{animation:drop .28s ease-out}@keyframes drop{from{transform:translateY(-40px) rotate(-6deg);opacity:0}}}
