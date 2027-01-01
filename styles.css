@@ -195,3 +195,9 @@ table.narrow{min-width:0}
 
 .pill.iconpill{width:48px;height:48px;min-width:48px;padding:0;border-radius:24px;display:flex;align-items:center;justify-content:center;color:#16264A}
 .pill.iconpill[aria-expanded="true"]{background:var(--soft)}
+
+.fillbox{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border-radius:14px;background:#F4F5F1;border:1px solid #E4E7DF}
+.fillbox .rsub{flex:1;min-width:220px}
+.seg{display:inline-flex;border:1px solid #C9D0C6;border-radius:22px;overflow:hidden;background:#FFF}
+.seg button{min-height:44px;padding:0 18px;border:0;background:transparent;font-size:14px;font-weight:700;color:#0F1E2C}
+.seg button.on{background:#0B5D4B;color:#FFF}

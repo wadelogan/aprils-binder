@@ -89,7 +89,9 @@
     if (by.everyday) needs.push({ id: 'everyday', need: Math.max(0, r2(by.everyday.plan - by.everyday.stuffedWeek)) });
     const billsSoon = by.bills ? Math.max(0, r2(dueSoon - Math.max(0, by.bills.left))) : 0;
     if (by.bills) needs.push({ id: 'bills', need: billsSoon });
-    ['family', 'extras'].forEach((id) => { const v = by[id]; if (v) needs.push({ id: id, need: Math.max(0, r2(Math.min(v.plan * 12 / 52 - v.stuffedWeek, v.plan - v.stuffedMonth))) }); });
+    // Family and Extras fill for the whole month unless the dashboard switch is set to one week at a time.
+    const byWeek = data.settings.fill_mode === 'week';
+    ['family', 'extras'].forEach((id) => { const v = by[id]; if (v) needs.push({ id: id, need: Math.max(0, r2(byWeek ? Math.min(v.plan * 12 / 52 - v.stuffedWeek, v.plan - v.stuffedMonth) : v.plan - v.stuffedMonth)) }); });
     const weekNeed = r2(needs.reduce((s, n) => s + n.need, 0));
     if (by.bills) needs.push({ id: 'bills', need: Math.max(0, r2(unpaidAll - Math.max(0, by.bills.left) - billsSoon)), later: true });
     // Split what is ready to stuff across those needs.
@@ -175,7 +177,8 @@
       async updateEvent(id, patch) { return must(await sb.from('events').update(patch).eq('id', id).select().single()); },
       async addCheck(row) { return must(await sb.from('balance_checks').insert(row).select().single()); },
       async updateEnvelope(id, patch) { return must(await sb.from('envelopes').update(patch).eq('id', id).select().single()); },
-      async upsertSends(rows) { return must(await sb.from('sends').upsert(rows, { onConflict: 'source_id' }).select('id')); }
+      async upsertSends(rows) { return must(await sb.from('sends').upsert(rows, { onConflict: 'source_id' }).select('id')); },
+      async setSetting(key, value) { return must(await sb.from('settings').upsert({ key: key, value: value }, { onConflict: 'key' }).select()); }
     };
   }
 
@@ -216,6 +219,7 @@
       async updateEvent(i, patch) { const e = db.events.find((x) => x.id === i); Object.assign(e, patch); return clone(e); },
       async addCheck() { db.checks.unshift({ id: id(), created_at: new Date().toISOString() }); return {}; },
       async updateEnvelope(i, patch) { const v = db.envelopes.find((x) => x.id === i); Object.assign(v, patch); return clone(v); },
+      async setSetting(key, value) { db.settings[key] = value; return {}; },
       async upsertSends(rows) { rows.forEach((r) => { const old = db.sends.find((x) => x.source_id === r.source_id); if (old) Object.assign(old, r); else db.sends.push(Object.assign({ id: id() }, r)); }); return rows; }
     });
   }
@@ -667,6 +671,8 @@
       '<div class="sendform"><label for="send-amt">Pesos received</label><input id="send-amt" type="number" inputmode="decimal" placeholder="0.00" value="' + esc(S.send.amount) + '" data-bind="send.amount"><label class="sr" for="send-for">What it is for</label><select id="send-for" data-bind="send.purpose"><option value="">Weekly money</option>' + c.events.filter((e) => e.status === 'approved').map((e) => '<option value="' + e.id + '"' + (S.send.purpose === e.id ? ' selected' : '') + '>Event: ' + esc(e.name) + ', ' + P(e.approved) + '</option>').join('') + '</select><button class="dbtn primary" data-act="log-send"' + (S.busy ? ' disabled' : '') + '>Log this send</button></div></div>' +
       (S.send.err ? '<div class="err" role="alert">' + esc(S.send.err) + '</div>' : '') +
       '<div class="line top"><span class="rsub">' + (S.confirmReset ? 'This clears every stuffing record so the money can be stuffed again. Spending stays. Are you sure?' : 'Your tools. Reset stuffing lets the money be stuffed again.') + '</span><span class="dacts">' + (S.confirmReset ? '<button class="dbtn primary" data-act="reset-stuff"' + (S.busy ? ' disabled' : '') + '>Yes, reset stuffing</button><button class="dbtn" data-act="reset-cancel">Cancel</button>' : '<button class="dbtn" data-act="reset-ask">Reset stuffing</button>') + '<button class="dbtn" data-act="undo-send"' + (S.busy ? ' disabled' : '') + '>Undo last send</button></span></div></section>';
+    const fillWeek = S.data.settings.fill_mode === 'week';
+    const fillSwitch = '<div class="fillbox"><div class="rsub"><b>How Family and Extras fill.</b> ' + (fillWeek ? 'One week\'s share each Monday, until the month\'s plan is reached.' : 'The whole month at once, as soon as the money is there.') + ' Everyday always fills weekly.</div><div class="seg" role="group" aria-label="How Family and Extras fill"><button class="' + (fillWeek ? '' : 'on') + '" data-act="fill-mode" data-id="month" aria-pressed="' + !fillWeek + '"' + (S.busy ? ' disabled' : '') + '>Monthly</button><button class="' + (fillWeek ? 'on' : '') + '" data-act="fill-mode" data-id="week" aria-pressed="' + fillWeek + '"' + (S.busy ? ' disabled' : '') + '>Weekly</button></div></div>';
     const pe = S.planEdit;
     const lanes = envOpts.map((v) => { const cap = v.plan + v.moved; const scale = Math.max(cap, v.spent, 1); const within = Math.min(v.spent, cap) / scale * 100; const over = Math.max(0, v.spent - cap) / scale * 100; const per = v.period === 'week' ? 'week' : 'month';
       const edit = pe && pe.id === v.id ? '<div class="sendform"><label for="plan-in">New plan for ' + esc(v.name) + ', each ' + per + '</label><input id="plan-in" type="number" inputmode="decimal" value="' + esc(pe.value) + '" data-bind="planEdit.value"><button class="dbtn primary" data-act="plan-save"' + (S.busy ? ' disabled' : '') + '>Save</button><button class="dbtn" data-act="plan-cancel">Cancel</button></div>' + (pe.err ? '<div class="err" role="alert">' + esc(pe.err) + '</div>' : '') + '<div class="rsub">' + esc(aprilName()) + ' is told. It changes what she can stuff from now on.</div>' : '';
@@ -707,7 +713,7 @@
     return '<div class="dwrap"><header class="dhead"><div><div class="brand">April\'s Binder</div><h1>' + esc(S.me.display_name) + '\'s dashboard</h1><div class="rsub">' + esc(now.toLocaleDateString('en-US', { timeZone: tz, weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })) + ', ' + esc(aprilName()) + '\'s date</div></div><div class="dacts"><button class="dbtn" data-act="view" data-id="april">See the binder view</button><button class="dbtn" data-act="reload">Refresh</button><button class="dbtn" data-act="signout">Sign out</button></div></header>' +
       hero + attention +
       '<section class="dcard"><div class="line"><h2>Review</h2><b class="amber">' + (items.length ? items.length + (items.length === 1 ? ' item open' : ' items open') : 'All clear') + '</b></div>' + (items.length ? '<div class="rgrid">' + items.join('') + '</div>' : '<div class="rsub">Nothing needs you right now.</div>') + doneBlock + '</section>' +
-      sendCard + '<div class="dgrid"><section class="dcard"><h2>Plan against actual</h2>' + lanes + (act && evEnv ? '<div class="lane"><div class="line"><b>Event: ' + esc(act.name) + '</b><span>' + esc(act.status) + '</span></div><div class="rsub">' + (act.status === 'stuffed' ? leftText(evEnv.left) + ' of ' + P(act.approved) : 'Asked ' + P(act.asked)) + '</div>' + (act.status === 'stuffed' ? '<div class="ropts"><button class="dbtn" data-act="ev-close" data-id="' + act.id + '">Close this event</button></div>' : '') + '</div>' : '') + '</section>' +
+      sendCard + '<div class="dgrid"><section class="dcard"><h2>Plan against actual</h2>' + fillSwitch + lanes + (act && evEnv ? '<div class="lane"><div class="line"><b>Event: ' + esc(act.name) + '</b><span>' + esc(act.status) + '</span></div><div class="rsub">' + (act.status === 'stuffed' ? leftText(evEnv.left) + ' of ' + P(act.approved) : 'Asked ' + P(act.asked)) + '</div>' + (act.status === 'stuffed' ? '<div class="ropts"><button class="dbtn" data-act="ev-close" data-id="' + act.id + '">Close this event</button></div>' : '') + '</div>' : '') + '</section>' +
       '<div class="dstack">' + savings + '<section class="dcard"><h2>Account balances</h2>' + c.accounts.map((a) => '<div class="line"><span>' + esc(a.name) + '</span><b>' + P(a.balance) + '</b></div>').join('') + '<div class="line top"><b>Total</b><b>' + P(total) + '</b></div><div class="rsub">Starting balances plus every entry since. Nothing here is typed over.</div></section></div></div>' +
       sendsCard + histCard +
       '<section class="dcard"><h2>Recent activity</h2>' + (recent ? '<div class="tablewrap"><table><thead><tr><th>When</th><th>What</th><th class="r">Amount</th><th>Envelope</th><th>Account</th></tr></thead><tbody>' + recent + '</tbody></table></div><div class="rsub">Changing an envelope here moves the expense and tells ' + esc(aprilName()) + ' you moved it.</div>' : '<div class="rsub">No entries yet.</div>') + '</section>' +
@@ -799,6 +805,14 @@
         const sees = 'The ' + v.name + ' plan is now ' + P(n) + (v.period === 'week' ? ' a week' : ' a month') + '. It was ' + P(v.plan) + '.';
         await S.api.updateEnvelope(v.id, { plan: r2(n) }); await S.api.addLog({ text: sees }); S.planEdit = null; await refresh();
         decided(v.name + ' plan changed to ' + P(n), sees, async () => { await S.api.updateEnvelope(v.id, { plan: v.plan }); });
+      });
+    },
+    'fill-mode'(el) {
+      const to = el.dataset.id === 'week' ? 'week' : 'month'; const was = S.data.settings.fill_mode === 'week' ? 'week' : 'month'; if (to === was) return;
+      run(async () => {
+        const sees = to === 'week' ? 'Family and Extras now fill one week at a time.' : 'Family and Extras now fill for the whole month at once.';
+        await S.api.setSetting('fill_mode', to); await S.api.addLog({ text: sees }); await refresh();
+        decided(sees.replace(/\.$/, ''), sees, async () => { await S.api.setSetting('fill_mode', was); });
       });
     },
     'undo-done'(el) {
