@@ -96,11 +96,27 @@
     const weekNeed = r2(needs.reduce((s, n) => s + n.need, 0));
     if (by.bills) needs.push({ id: 'bills', need: Math.max(0, r2(unpaidAll - Math.max(0, by.bills.left) - billsSoon)), later: true });
     // Split what is ready to stuff across those needs.
-    const free = Math.max(0, r2(pool - reserved));
+    // Savings money that came with a send and has not been moved to Savings yet. It is not spending money.
+    const movedBy = {}; live.forEach((e) => { if (e.kind === 'transfer' && e.meta && e.meta.send_id) movedBy[e.meta.send_id] = r2((movedBy[e.meta.send_id] || 0) + Number(e.amount)); });
+    const pendingSaves = live.filter((e) => e.kind === 'send' && e.meta && Number(e.meta.savings) > 0).map((e) => ({ id: e.id, amount: r2(Number(e.meta.savings) - (movedBy[e.id] || 0)), sent: Number(e.amount), plan: r2(Number(e.meta.plan || 0)), target: e.meta.target || '', at: e.occurred_at })).filter((x) => x.amount > 0);
+    const pendingTotal = r2(pendingSaves.reduce((s, x) => s + x.amount, 0));
+    const free = Math.max(0, r2(pool - reserved - pendingTotal));
     let rest = free; const alloc = {};
     needs.forEach((n) => { const give = Math.min(rest, n.need); if (give > 0) { alloc[n.id] = r2((alloc[n.id] || 0) + give); rest = r2(rest - give); } });
     const queue = envs.filter((v) => alloc[v.id] >= 50).map((v) => { const notes = Math.floor(alloc[v.id] / 50) * 50; return { id: v.id, notes: notes, coins: r2(alloc[v.id] - notes), total: alloc[v.id] }; });
-    return { tz: tz, envs: envs, accounts: accounts, bills: bills, live: live, pool: free, needs: needs, weekNeed: weekNeed, suggestSend: Math.max(0, Math.ceil((weekNeed - free) / 50) * 50), queue: queue, events: events, activeEvent: activeEvent };
+    // What this month still needs, whatever the fill switch says, and what is left over for next month.
+    const tp = tzParts(now, tz); const dim = new Date(Date.UTC(tp.y, tp.m, 0)).getUTCDate(); const weeksAfter = Math.floor((dim - tp.d) / 7);
+    const monthLeft = r2(envs.filter((v) => v.period !== 'event').reduce((s, v) => s + (v.id === 'bills' ? Math.max(0, unpaidAll - Math.max(0, v.left)) : (v.period === 'week' ? Math.max(0, v.plan - v.stuffedWeek) + v.plan * weeksAfter : Math.max(0, v.plan - v.stuffedMonth))), 0));
+    const spare = r2(pool - reserved - pendingTotal - monthLeft);
+    const billsTotal = r2(bills.reduce((s, b) => s + Number(b.amount), 0));
+    const nextNeed = r2(billsTotal + envs.filter((v) => v.id !== 'bills' && v.period !== 'event').reduce((s, v) => s + v.monthPlan, 0));
+    const nextHave = r2(Math.max(0, Math.min(nextNeed, spare)));
+    const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+    const sendsLeft = weeksAfter + 1;                       // one send a week on today's weekday, this one included
+    // Anything this month still lacks comes first and in full. Next month is spread over the sends that are left.
+    const perSend = Math.ceil((Math.max(0, -spare) + Math.max(0, nextNeed - Math.max(0, spare)) / sendsLeft) / 50) * 50;
+    const next = { name: MONTHS[tp.m % 12], thisName: MONTHS[tp.m - 1], need: nextNeed, have: nextHave, left: r2(nextNeed - nextHave), pct: nextNeed ? Math.round(nextHave / nextNeed * 100) : 0, ready: nextNeed > 0 && nextHave >= nextNeed, dim: dim, day: tp.d };
+    return { tz: tz, envs: envs, accounts: accounts, bills: bills, live: live, pool: free, needs: needs, weekNeed: weekNeed, suggestSend: Math.max(0, Math.ceil((weekNeed - free) / 50) * 50), queue: queue, events: events, activeEvent: activeEvent, pendingSaves: pendingSaves, pendingTotal: pendingTotal, spare: spare, next: next, perSend: perSend, sendsLeft: sendsLeft };
   }
 
   function seqOf(amount) {
@@ -234,7 +250,7 @@
     move: { to: '', amount: '', err: '' },
     ask: { title: '', amount: '', err: '' },
     login: { email: '', password: '', err: '' },
-    stuff: null, send: { amount: '', purpose: '', err: '' }, sound: true,
+    stuff: null, send: { amount: '', plan: '', touched: false, purpose: '', err: '' }, sound: true, saveLater: false, lastSave: null,
     ev: { form: false, name: '', amount: '', err: '' },
     chk: { vals: {}, done: false, open: '', fix: null, recorded: [] },
     done: [], planEdit: null, evAmt: {}, imp: '', confirmReset: false,
@@ -444,7 +460,7 @@
   function jarArt(pct) {
     const order = [1000, 500, 1000, 200, 100, 1000, 500, 50, 1000, 200];
     const notes = order.map((d, i) => { const lift = (9 - i) / 9; return '<img alt="" src="art/note-' + d + '.webp" style="left:' + (15 + ((i * 29) % 3) * 10 + ((i * 7) % 3)) + '%;top:' + (76 - lift * Math.max(0, pct * 61 - 15)) + '%;transform:rotate(' + ((((i * 47) % 9) - 4) * 5) + 'deg)">'; }).join('');
-    return '<div class="jar" aria-hidden="true"><img src="art/jar-back.webp" alt=""><div class="jarcash">' + (pct > 0.02 ? notes : '') + '</div><img src="art/jar-front.webp" alt=""></div>';
+    return '<div class="jar' + (S.lastSave ? ' fill' : '') + '" aria-hidden="true"><img src="art/jar-back.webp" alt=""><div class="jarcash">' + (pct > 0.02 ? notes : '') + '</div><img src="art/jar-front.webp" alt=""></div>';
   }
 
   function jar() {
@@ -458,15 +474,42 @@
     return '<div class="card"><div class="jarcard">' + jarArt(pct) + '<div><div class="script">Our savings jar</div><div class="big">' + P(sav.balance) + '</div><div class="small">' + Math.round(pct * 100) + '% of the ' + whole(goal) + ' goal</div></div></div>' + charms + '<div class="small">' + (next ? 'Your next charm: just ' + P(next[0] - sav.balance) + ' until you unlock the ' + next[2] + '.' : 'Every charm is earned. The jar is full.') + '</div></div>';
   }
 
+  // How a send splits between the plan and the savings jar. The dashboard prefills this and it can be changed there.
+  function splitFor(amount) {
+    const c = S.c; const sav = c.accounts.find((a) => a.id === 'savings'); const goal = Number(S.data.settings.savings_goal) || 100000;
+    const plan = sav && sav.balance + c.pendingTotal >= goal ? amount : Math.min(amount, c.perSend);
+    return { plan: r2(plan), savings: r2(amount - plan) };
+  }
+
+  function saveCard() {
+    const c = S.c; const p = c.pendingSaves[c.pendingSaves.length - 1]; if (!p) return '';
+    if (S.saveLater) return '<button class="replaycard" data-act="save-later"><span class="rtext"><span class="small strong">' + P(c.pendingTotal) + ' is waiting for your savings jar</span><span class="small">Tap here when you are ready to move it.</span></span></button>';
+    const rest = r2(p.sent - p.amount);
+    return '<div class="savecard"><div class="small strong">Money from ' + esc(adminName()) + '</div><div class="big">' + P(p.sent) + ' arrived</div>' +
+      (rest > 0 ? '<div class="line"><span>Set aside for ' + esc(p.target || c.next.name) + '</span><b>' + P(rest) + '</b></div>' : '') +
+      '<div class="line"><span>For your savings jar</span><b>' + P(p.amount) + '</b></div>' +
+      '<div class="small">Open GoTyme and move ' + P(p.amount) + ' from Checking to Savings. Come back here when you are done.</div>' +
+      '<button class="btn primary" data-act="save-moved" data-id="' + p.id + '"' + (S.busy ? ' disabled' : '') + '>I moved it</button><button class="textlink center" data-act="save-later">Remind me later</button></div>';
+  }
+
+  function nextCard() {
+    const n = S.c.next; if (!n.need) return '';
+    if (n.ready) return '<div class="card nextcard" role="status"><div class="script">' + esc(n.name) + ' is ready!</div><div class="small">Your money is set aside. Come back ' + esc(n.name) + ' 1 to fill your envelopes.</div></div>';
+    return '<div class="card nextcard"><div class="small strong">Preparing for ' + esc(n.name) + '</div><div class="mid">' + P(n.have) + ' of ' + P(n.need) + '</div><div class="nbar" role="img" aria-label="' + n.pct + ' percent ready"><div style="width:' + Math.max(n.have > 0 ? 3 : 0, n.pct) + '%"></div></div><div class="small">' + n.pct + '% ready. ' + P(n.left) + ' left to prepare.</div></div>';
+  }
+
   function homeScreen() {
     const c = S.c; const ev = c.envs.find((v) => v.id === 'everyday');
+    const daysLeft = c.next.dim - c.next.day + 1;
+    const guide = ev && ev.period === 'month' && ev.left > 0 && daysLeft >= 7 ? ' That is about ' + whole(Math.floor(ev.left / (daysLeft / 7) / 50) * 50) + ' a week for the rest of ' + c.next.thisName + '.' : '';
+    const undoSave = S.lastSave && c.live.some((e) => e.id === S.lastSave) ? '<button class="textlink center" data-act="void-entry" data-id="' + S.lastSave + '"' + (S.busy ? ' disabled' : '') + '>That was a mistake. Undo it.</button>' : '';
     const fromAdmin = S.data.log.filter((l) => S.admin && l.by === S.admin.id).slice(0, 4);
     return '<div class="scroll">' +
       '<div class="head"><div><div class="small">' + esc(monthName(c.tz)) + '</div><h1>Hi ' + esc(isAdmin() ? ((S.data.profiles.find((p) => p.role === 'april') || {}).display_name || 'there') : S.me.display_name) + '</h1></div><button class="pill iconpill" data-act="themes" aria-expanded="' + S.showThemes + '" aria-label="Themes" title="Themes"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.8-.9 1.8-1.8 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-1 .8-1.8 1.8-1.8H17a4 4 0 0 0 4-4c0-4.4-4-8-9-8z"/><circle cx="7.5" cy="11.5" r="1.1" fill="currentColor"/><circle cx="10" cy="7.5" r="1.1" fill="currentColor"/><circle cx="14.5" cy="7.5" r="1.1" fill="currentColor"/><circle cx="17" cy="11" r="1.1" fill="currentColor"/></svg></button></div>' +
       (S.showThemes ? '<div class="card themes">' + THEMES.map((t, i) => '<button class="themebtn' + (S.theme === i ? ' on' : '') + '" data-act="theme" data-id="' + i + '" aria-pressed="' + (S.theme === i) + '"><span class="sw" style="background:linear-gradient(135deg,' + t.main + ' 50%,' + t.accent + ' 50%)"></span>' + t.name + '</button>').join('') + '</div>' : '') +
-      (S.flash ? '<div class="flash" role="status">' + esc(S.flash) + '</div>' : '') +
-      (ev ? '<div class="hero"><div class="small strong">Left in Everyday ' + (ev.period === 'week' ? 'this week' : 'this month') + '</div><div class="huge' + (ev.left < 0 ? ' red' : '') + '">' + leftText(ev.left) + '</div><div class="small">' + P(ev.spent) + ' spent ' + (ev.period === 'week' ? 'this week' : 'this month') + '. Bills have their own envelope.</div></div>' : '') + stuffCard() +
-      '<h2>My binder</h2>' + c.envs.map(envRow).join('') + jar() +
+      (S.flash ? '<div class="flash" role="status">' + esc(S.flash) + '</div>' : '') + undoSave + saveCard() +
+      (ev ? '<div class="hero"><div class="small strong">Left in Everyday ' + (ev.period === 'week' ? 'this week' : 'this month') + '</div><div class="huge' + (ev.left < 0 ? ' red' : '') + '">' + leftText(ev.left) + '</div><div class="small">' + P(ev.spent) + ' spent ' + (ev.period === 'week' ? 'this week' : 'this month') + '.' + esc(guide) + '</div></div>' : '') + stuffCard() +
+      '<h2>My binder</h2>' + c.envs.map(envRow).join('') + nextCard() + jar() +
       '<div class="card"><h2>Where the money sits</h2>' + c.accounts.map((a) => '<div class="line"><span>' + esc(a.name) + '</span><b>' + P(a.balance) + '</b></div>').join('') + '<div class="small">Envelopes are labels on this money. Spending from an envelope also takes it out of the account you paid from.</div></div>' +
       (fromAdmin.length ? '<div class="card soft"><h2>From ' + esc(adminName()) + '</h2>' + fromAdmin.map((l) => '<div class="line"><span>' + esc(l.text) + '</span><span class="small nowrap">' + esc(when(l.at, c.tz)) + '</span></div>').join('') + '</div>' : '') +
       '</div>';
@@ -599,6 +642,12 @@
 
   // ---------- the dashboard ----------
   function fillNames() { const n = S.c.envs.filter((v) => v.period === 'month' && v.id !== 'bills').map((v) => v.name); return n.length > 1 ? n.slice(0, -1).join(', ') + ' and ' + n[n.length - 1] : (n[0] || 'The monthly envelopes'); }
+  function sendParts() {
+    const v = num(S.send.amount) || 0; const sp = splitFor(v);
+    const plan = S.send.touched && num(S.send.plan) !== null ? Math.max(0, Math.min(v, num(S.send.plan))) : sp.plan;
+    return { amount: v, plan: r2(plan), savings: r2(v - plan) };
+  }
+  function sendSavText() { const x = sendParts(); return x.amount > 0 ? (x.savings > 0 ? 'To her savings jar: ' + P(x.savings) : 'All of it goes to the plan.') : 'The rest goes to her savings jar.'; }
   function decided(title, sees, undo) { S.done.unshift({ title: title, sees: sees, undo: undo }); S.done = S.done.slice(0, 6); }
   const aprilName = () => (S.data.profiles.find((p) => p.role === 'april') || {}).display_name || 'April';
   const short = (n) => { const a = Math.abs(n); return (n < 0 ? '-' : '') + '₱' + (a >= 1000 ? (a / 1000).toFixed(a >= 100000 ? 0 : 1).replace(/\.0$/, '') + 'k' : Math.round(a)); };
@@ -647,7 +696,7 @@
     const hero = '<section class="dhero"><div class="brand">' + esc(monthName(tz)) + ' against the plan</div><div class="heronum">' + P(spentM) + '<span> spent of ' + whole(planM) + ' planned</span></div>' +
       '<div class="herobar" role="img" aria-label="' + Math.round(planM ? spentM / planM * 100 : 0) + ' percent of the monthly plan spent"><div style="width:' + Math.min(100, planM ? spentM / planM * 100 : 0).toFixed(1) + '%"></div><span style="left:' + (t.d / days * 100).toFixed(1) + '%"></span></div>' +
       '<div class="rsub">Day ' + t.d + ' of ' + days + '. ' + (spentM <= pace ? P(pace - spentM) + ' under an even pace.' : P(spentM - pace) + ' ahead of an even pace.') + ' The marker is today. Bills land in lumps, so the pace is only a guide.</div>' +
-      '<div class="herostats"><div><span>Sent this month</span><b>' + P(sentM) + '</b></div>' + (c.suggestSend > 0 ? '<div><span>Needed to fill this week</span><b>' + P(c.suggestSend) + '</b></div>' : '<div><span>Steady weekly send</span><b>' + P(weekly) + '</b></div>') + '<div><span>Ready to stuff now</span><b>' + P(c.pool) + '</b></div></div></section>';
+      '<div class="herostats"><div><span>Sent this month</span><b>' + P(sentM) + '</b></div>' + (c.spare < 0 ? '<div><span>Still needed for ' + esc(c.next.thisName) + '</span><b>' + P(-c.spare) + '</b></div>' : (c.next.ready ? '<div><span>' + esc(c.next.name) + '</span><b>Ready</b></div>' : '<div><span>Each week for ' + esc(c.next.name) + '</span><b>' + P(c.perSend) + '</b></div>')) + '<div><span>Ready to stuff now</span><b>' + P(c.pool) + '</b></div></div></section>';
 
     // needs attention
     const sav = c.accounts.find((a) => a.id === 'savings'); const goal = Number(S.data.settings.savings_goal) || 100000;
@@ -661,16 +710,18 @@
     late.forEach((b) => att.push(['#B5471B', b.name + ', ' + P(b.amount) + ', is not marked paid. ' + b.due_note + '.']));
     if (savDelta < 0) att.push(['#B5471B', 'Savings is down ' + P(-savDelta) + ' this month.']);
     if (checkDays === null) att.push(['#6B7B83', 'No balance check has been done yet.']); else if (checkDays >= 8) att.push(['#6B7B83', 'The last balance check was ' + checkDays + ' days ago.']);
-    if (c.suggestSend > 0) att.push(['#6B7B83', whole(c.suggestSend) + ' more is needed to fill this week\'s envelopes.']);
+    if (c.spare < 0) att.push(['#6B7B83', P(-c.spare) + ' more is needed to finish ' + c.next.thisName + '\'s envelopes.']);
+    if (c.pendingTotal > 0) att.push(['#6B7B83', P(c.pendingTotal) + ' is waiting for ' + aprilName() + ' to move into savings.']);
     const attention = '<section class="dcard"><h2>Needs attention</h2>' + (att.length ? att.map((a) => '<div class="attn"><span class="dot" style="background:' + a[0] + '"></span><span>' + esc(a[1]) + '</span></div>').join('') : '<div class="rsub">Nothing needs attention right now.</div>') + '</section>';
 
     const total = r2(c.accounts.reduce((a, x) => a + x.balance, 0));
-    const sendCard = '<section class="dcard"><h2>Send money</h2><div class="rsub">Log each send here once it is on its way. It lands in GoTyme Checking and shows up in the binder as money ready to stuff.</div>' +
-      '<div class="sendbox"><div><div class="rkind">STEADY WEEKLY SEND</div><div class="rtitle">' + P(weekly) + '</div>' +
-      '<div class="rsub">That covers the plan of ' + whole(planM) + ' a month. Checking and cash hold ' + P(onHand) + ', about ' + (weeksHeld >= 10 ? Math.round(weeksHeld) : weeksHeld.toFixed(1)) + ' weeks of the plan.</div>' +
-      '<div class="rsub">' + (c.suggestSend > 0 ? 'This week is not covered yet. ' + P(c.suggestSend) + ' more fills it: ' + c.needs.filter((n) => !n.later && n.need > 0).map((n) => esc(envName(n.id)) + ' ' + P(n.need)).join(', ') + '.' : 'This week is covered by money already on hand.') + '</div>' +
-      (sav && sav.balance < goal ? '<div class="rsub">Savings is ' + P(goal - sav.balance) + ' short of the ' + whole(goal) + ' goal. Anything you send above ' + whole(weekly) + ' can go there.</div>' : '') + '</div>' +
-      '<div class="sendform"><label for="send-amt">Pesos received</label><input id="send-amt" type="number" inputmode="decimal" placeholder="0.00" value="' + esc(S.send.amount) + '" data-bind="send.amount"><label class="sr" for="send-for">What it is for</label><select id="send-for" data-bind="send.purpose"><option value="">Weekly money</option>' + c.events.filter((e) => e.status === 'approved').map((e) => '<option value="' + e.id + '"' + (S.send.purpose === e.id ? ' selected' : '') + '>Event: ' + esc(e.name) + ', ' + P(e.approved) + '</option>').join('') + '</select><button class="dbtn primary" data-act="log-send"' + (S.busy ? ' disabled' : '') + '>Log this send</button></div></div>' +
+    const sp = splitFor(num(S.send.amount) || 0); const planShown = S.send.touched ? S.send.plan : (num(S.send.amount) ? String(sp.plan) : '');
+    const sendCard = '<section class="dcard"><h2>Send money</h2><div class="rsub">Log a send once Remitly shows it as delivered, so the app never counts money that has not arrived. It lands in GoTyme Checking.</div>' +
+      '<div class="sendbox"><div>' + (c.next.ready ? '<div class="rkind">' + esc(c.next.name.toUpperCase()) + ' IS READY</div><div class="rtitle">Nothing more is needed for the plan</div>' : '<div class="rkind">EACH WEEK TO HAVE ' + esc(c.next.name.toUpperCase()) + ' READY</div><div class="rtitle">' + P(c.perSend) + '</div>') +
+      '<div class="rsub">' + esc(c.next.name) + ' needs ' + P(c.next.need) + '. ' + P(c.next.have) + ' is set aside so far, ' + c.next.pct + '% ready. ' + (c.next.ready ? '' : c.sendsLeft + (c.sendsLeft === 1 ? ' weekly send is' : ' weekly sends are') + ' left in ' + esc(c.next.thisName) + ' if you send on this day each week.') + '</div>' +
+      (c.spare < 0 ? '<div class="rsub">' + esc(c.next.thisName) + ' itself is still short by ' + P(-c.spare) + '. That is counted in the weekly figure.</div>' : '') +
+      (sav && sav.balance < goal ? '<div class="rsub">Savings is ' + P(goal - sav.balance) + ' short of the ' + whole(goal) + ' goal. Whatever you send above the weekly figure is marked for the savings jar.' + (c.pendingTotal > 0 ? ' ' + P(c.pendingTotal) + ' is waiting for ' + esc(aprilName()) + ' to move it.' : '') + '</div>' : '') + '</div>' +
+      '<div class="sendform"><label for="send-amt">Pesos delivered</label><input id="send-amt" type="number" inputmode="decimal" placeholder="0.00" value="' + esc(S.send.amount) + '" data-bind="send.amount"><label for="send-plan">Of that, for the plan</label><input id="send-plan" type="number" inputmode="decimal" placeholder="0.00" value="' + esc(planShown) + '" data-bind="send.plan"><div class="rsub" id="send-sav">' + sendSavText() + '</div><label class="sr" for="send-for">What it is for</label><select id="send-for" data-bind="send.purpose"><option value="">Weekly money</option>' + c.events.filter((e) => e.status === 'approved').map((e) => '<option value="' + e.id + '"' + (S.send.purpose === e.id ? ' selected' : '') + '>Event: ' + esc(e.name) + ', ' + P(e.approved) + '</option>').join('') + '</select><button class="dbtn primary" data-act="log-send"' + (S.busy ? ' disabled' : '') + '>Log this send</button></div></div>' +
       (S.send.err ? '<div class="err" role="alert">' + esc(S.send.err) + '</div>' : '') +
       '<div class="line top"><span class="rsub">' + (S.confirmReset ? 'This clears every stuffing record so the money can be stuffed again. Spending stays. Are you sure?' : 'Your tools. Reset stuffing lets the money be stuffed again.') + '</span><span class="dacts">' + (S.confirmReset ? '<button class="dbtn primary" data-act="reset-stuff"' + (S.busy ? ' disabled' : '') + '>Yes, reset stuffing</button><button class="dbtn" data-act="reset-cancel">Cancel</button>' : '<button class="dbtn" data-act="reset-ask">Reset stuffing</button>') + '<button class="dbtn" data-act="undo-send"' + (S.busy ? ' disabled' : '') + '>Undo last send</button></span></div></section>';
     const fillWeek = S.data.settings.fill_mode === 'week';
@@ -823,7 +874,7 @@
     },
     'clear-done'() { S.done = []; render(); },
     'void-entry'(el) { if (outboxAll().some((x) => x.row.id === el.dataset.id)) { outboxDrop(el.dataset.id); applyLocal(); render(); return; }
-      run(async () => { await S.api.updateEntry(el.dataset.id, { voided: true }); S.chk.recorded = S.chk.recorded.filter((x) => x !== el.dataset.id); await refresh(); }); },
+      run(async () => { await S.api.updateEntry(el.dataset.id, { voided: true }); S.chk.recorded = S.chk.recorded.filter((x) => x !== el.dataset.id); if (S.lastSave === el.dataset.id) { S.lastSave = null; S.flash = ''; } await refresh(); }); },
     'chk-run'() {
       const k = S.chk; const rows = S.c.accounts.filter((a) => num(k.vals[a.id]) !== null);
       if (!rows.length) { S.error = 'Type at least one balance first.'; render(); return; }
@@ -875,21 +926,32 @@
     'stuff-later'() { run(async () => { await saveCounted(); await refresh(); S.stuff = null; S.tab = 'home'; }); },
     'log-send'() {
       const v = num(S.send.amount);
-      if (v === null || v <= 0) { S.send.err = 'Type the pesos received.'; render(); return; }
+      if (v === null || v <= 0) { S.send.err = 'Type the pesos delivered.'; render(); return; }
       S.send.err = '';
       run(async () => {
         const ev = S.c.events.find((e) => e.id === S.send.purpose && e.status === 'approved');
-        await S.api.addEntry({ kind: 'send', amount: r2(v), to_account: 'bank', note: ev ? 'For ' + ev.name : 'Sent by ' + S.me.display_name, event_id: ev && !S.api.demo ? ev.id : undefined });
-        if (ev) { await S.api.updateEvent(ev.id, { status: 'funded' }); await S.api.addLog({ text: 'The money for ' + ev.name + ' is on the way.' }); }
-        else await S.api.addLog({ text: P(v) + ' is on the way. It will be ready to stuff.' });
-        await refresh(); S.send = { amount: '', purpose: '', err: '' };
+        const parts = sendParts(); const target = S.c.spare < 0 ? 'your envelopes' : S.c.next.name;
+        await S.api.addEntry({ kind: 'send', amount: r2(v), to_account: 'bank', note: ev ? 'For ' + ev.name : 'Sent by ' + S.me.display_name, event_id: ev && !S.api.demo ? ev.id : undefined, meta: ev ? {} : { plan: parts.plan, savings: parts.savings, target: target } });
+        if (ev) { await S.api.updateEvent(ev.id, { status: 'funded' }); await S.api.addLog({ text: 'The money for ' + ev.name + ' has arrived.' }); }
+        else await S.api.addLog({ text: P(v) + ' arrived. ' + (parts.savings > 0 ? (parts.plan > 0 ? P(parts.plan) + ' is set aside for ' + target + ' and ' : '') + P(parts.savings) + ' is for your savings jar.' : 'All of it is set aside for ' + target + '.') });
+        await refresh(); S.send = { amount: '', plan: '', touched: false, purpose: '', err: '' };
+      });
+    },
+    'save-later'() { S.saveLater = !S.saveLater; render(); },
+    'save-moved'(el) {
+      const p = S.c.pendingSaves.find((x) => x.id === el.dataset.id); if (!p) { render(); return; }
+      run(async () => {
+        await refresh(); const still = S.c.pendingSaves.find((x) => x.id === p.id); if (!still) return;      // already recorded on another device
+        const en = await S.api.addEntry({ id: uuid(), kind: 'transfer', amount: still.amount, from_account: 'bank', to_account: 'savings', note: 'To the savings jar', meta: { send_id: p.id } });
+        flip(4); await refresh(); S.lastSave = en.id; S.saveLater = false; S.flash = P(still.amount) + ' is in your savings jar.';
+        setTimeout(() => { const j = document.querySelector('.jar'); if (j && j.scrollIntoView) j.scrollIntoView({ block: 'center', behavior: 'smooth' }); }, 80);
       });
     },
     'reset-ask'() { S.confirmReset = true; render(); },
     'reset-cancel'() { S.confirmReset = false; render(); },
     'reset-stuff'() { run(async () => { const rows = S.c.live.filter((e) => e.kind === 'stuff'); for (const e of rows) await S.api.updateEntry(e.id, { voided: true }); S.confirmReset = false; if (rows.length) await S.api.addLog({ text: 'Stuffing was reset. The money is ready to stuff again.' }); await refresh(); }); },
     'undo-send'() { run(async () => { const e = S.c.live.find((x) => x.kind === 'send'); if (e) await S.api.updateEntry(e.id, { voided: true }); await refresh(); }); },
-    tab(el) { S.tab = el.dataset.id; S.flash = S.tab === 'home' ? S.flash : ''; S.showThemes = false; render(); },
+    tab(el) { if (el.dataset.id !== 'home') S.lastSave = null; S.tab = el.dataset.id; S.flash = S.tab === 'home' ? S.flash : ''; S.showThemes = false; render(); },
     themes() { S.showThemes = !S.showThemes; render(); },
     theme(el) { S.theme = +el.dataset.id; store.set('binder-theme', String(S.theme)); render(); },
     view(el) { S.view = el.dataset.id === 'april' ? 'april' : null; S.tab = 'home'; render(); },
@@ -986,6 +1048,11 @@
       if (el.dataset.evamt) { S.evAmt[el.dataset.evamt] = el.value; return; }
       if (!el.dataset.bind) return;
       setPath(el.dataset.bind, el.value);
+      if (el.dataset.bind === 'send.amount' || el.dataset.bind === 'send.plan') {
+        if (el.dataset.bind === 'send.plan') S.send.touched = el.value !== '';
+        else if (!S.send.touched) { const f = document.getElementById('send-plan'); const v = num(el.value); if (f) f.value = v ? String(splitFor(v).plan) : ''; }
+        const sv = document.getElementById('send-sav'); if (sv) sv.textContent = sendSavText();
+      }
       if (el.dataset.live === 'add') {
         const a = S.add; const g = guessEnvelope(a.note, S.data.settings.guess_rules);
         if (el.dataset.bind === 'add.note' && g && !a.touched && !a.unsure && a.envelope !== g) { a.envelope = g; render(); const n = document.getElementById('note'); if (n) { n.focus(); try { n.setSelectionRange(n.value.length, n.value.length); } catch (e) {} } return; }
