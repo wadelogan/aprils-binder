@@ -1,3 +1,4 @@
+:root{color-scheme:only light}
 *{box-sizing:border-box}
 html,body{height:100%;margin:0}
 body{font-family:Nunito,system-ui,-apple-system,sans-serif;color:#16264A;background:#FDE7EF;-webkit-text-size-adjust:100%}
