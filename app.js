@@ -410,7 +410,7 @@
 
   function stuffCard() {
     const c = S.c;
-    if (!c.queue.length) return lastStuffing().length ? '<button class="replaycard" data-act="stuff-replay"><span class="small strong">Stuff it again, just for fun</span><span class="small">Replay your last stuffing with the notes and the sounds. Nothing changes.</span></button>' : '';
+    if (!c.queue.length) return lastStuffing().length ? '<button class="replaycard" data-act="stuff-replay"><span class="ricon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg></span><span class="rtext"><span class="small strong">Stuff it again, just for fun</span><span class="small">Replay your last stuffing with the notes and the sounds. Nothing changes.</span></span></button>' : '';
     const total = c.queue.reduce((s, q) => s + q.total, 0);
     return '<button class="stuffcard" data-act="stuff-start"><img src="' + (BINDER[S.theme] || BINDER[0]) + '" alt=""><span class="stufftext"><span class="small strong">New money is here</span><span class="big">' + P(total) + ' ready to stuff</span><span class="small">Tap to count it into ' + (c.queue.length === 1 ? 'one envelope' : c.queue.length + ' envelopes') + '.</span></span></button>';
   }
