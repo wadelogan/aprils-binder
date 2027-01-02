@@ -79,7 +79,9 @@
     });
     const monthKey = periodKey(now, 'month', tz);
     const bills = data.bills.filter((b) => b.active !== false).sort((a, b) => a.sort - b.sort).map((b) => {
-      const paid = live.find((e) => e.kind === 'expense' && e.bill_id === b.id && periodKey(e.occurred_at, 'month', tz) === monthKey);
+      const nm = String(b.name || '').trim().toLowerCase();
+      const paid = live.find((e) => e.kind === 'expense' && e.bill_id === b.id && periodKey(e.occurred_at, 'month', tz) === monthKey) ||
+        live.find((e) => e.kind === 'expense' && !e.bill_id && e.envelope === 'bills' && String(e.note || '').trim().toLowerCase() === nm && periodKey(e.occurred_at, 'month', tz) === monthKey);
       return Object.assign({}, b, { paidEntry: paid || null });
     });
     const spendable = accounts.filter((a) => a.id === 'bank' || a.id === 'cash').reduce((s, a) => s + a.balance, 0);
@@ -87,7 +89,7 @@
     const events = (data.events || []).slice().sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
     const activeEvent = events.find((e) => e.status !== 'closed' && e.status !== 'cancelled') || null;
     const reserved = r2(events.filter((e) => e.status === 'funded').reduce((s, e) => s + Number(e.approved || 0), 0));
-    const pool = Math.max(0, r2(spendable - inEnvelopes));
+    const pool = Math.max(0, r2(spendable - inEnvelopes)); const unbacked = Math.max(0, r2(inEnvelopes - spendable));
     const today = tzParts(now, tz).d;
     const dueDay = (b) => { const m = /(\d+)(st|nd|rd|th)/.exec(b.due_note || ''); if (m) return +m[1]; return /end of/i.test(b.due_note || '') ? 28 : 0; };
     const unpaid = bills.filter((b) => !b.paidEntry);
@@ -151,7 +153,7 @@
     // Anything this month still lacks comes first and in full. Next month is spread over the sends that are left.
     const perSend = Math.ceil((Math.max(0, -spare) + Math.max(0, nextNeed - Math.max(0, spare)) / sendsLeft) / 50) * 50;
     const next = { name: MONTHS[tp.m % 12], thisName: MONTHS[tp.m - 1], need: nextNeed, have: nextHave, left: r2(nextNeed - nextHave), pct: nextNeed ? Math.round(nextHave / nextNeed * 100) : 0, ready: nextNeed > 0 && nextHave >= nextNeed, dim: dim, day: tp.d };
-    return { tz: tz, envs: envs, accounts: accounts, bills: bills, live: live, pool: free, needs: needs, weekNeed: weekNeed, suggestSend: Math.max(0, Math.ceil((weekNeed - free) / 50) * 50), queue: queue, events: events, activeEvent: activeEvent, pendingSaves: pendingSaves, pendingTotal: pendingTotal, pendingSav: pendingSav, monthKey: monthKey, months: months, monthKeys: monthKeys, leftovers: leftovers, leftoverTotal: leftoverTotal, reward: reward, spare: spare, next: next, perSend: perSend, sendsLeft: sendsLeft };
+    return { tz: tz, envs: envs, accounts: accounts, bills: bills, live: live, pool: free, needs: needs, weekNeed: weekNeed, suggestSend: Math.max(0, Math.ceil((weekNeed - free) / 50) * 50), queue: queue, events: events, activeEvent: activeEvent, pendingSaves: pendingSaves, pendingTotal: pendingTotal, pendingSav: pendingSav, unbacked: unbacked, monthKey: monthKey, months: months, monthKeys: monthKeys, leftovers: leftovers, leftoverTotal: leftoverTotal, reward: reward, spare: spare, next: next, perSend: perSend, sendsLeft: sendsLeft };
   }
 
   function seqOf(amount) {
@@ -335,6 +337,8 @@
   const envName = (id) => { const v = S.data.envelopes.find((x) => x.id === id); return v ? v.name : 'No envelope'; };
   const acctName = (id) => { const a = S.data.accounts.find((x) => x.id === id); return a ? a.name : ''; };
   const leftText = (n) => n < 0 ? P(-n) + ' over' : P(n);
+  // Before an envelope has ever been filled, money spent from it is not "over". It is just spent before filling.
+  const envText = (v) => (!v.everStuffed && v.left < 0 ? P(-v.left) + ' spent before filling' : leftText(v.left));
 
   function recompute() { S.c = compute(S.data, new Date()); }
 
@@ -410,7 +414,7 @@
 
   async function run(fn) {
     if (S.busy) return;
-    S.busy = true; S.error = '';
+    S.busy = true; S.error = ''; S.flash = ''; if (S.tab !== 'activity') S.removed = null;
     try { await fn(); } catch (e) {
       if (isNet(e)) { S.offline = true; S.error = 'No connection right now. That one needs the internet, so nothing was saved. Try again when you have signal.'; }
       else S.error = (e && e.message) || 'Something went wrong. Nothing was saved.';
@@ -464,7 +468,7 @@
   function envRow(v) {
     if (v.period === 'event') return eventRow(v);
     const per = v.period === 'week' ? 'this week' : 'this month';
-    return '<button class="envrow" data-act="open-env" data-id="' + v.id + '" aria-label="Open ' + esc(v.name) + ' envelope"><img src="' + (ART[v.id] || ART.bills) + '" alt=""><span><span class="cap">' + esc(v.name) + '</span><span class="big' + (v.left < 0 ? ' red' : (v.everStuffed ? '' : ' faint')) + '">' + (v.everStuffed || v.left < 0 ? leftText(v.left) : 'Not stuffed yet') + '</span><span class="small">' + P(v.spent) + ' spent ' + per + '. Plan ' + whole(v.plan) + '.</span></span><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#50608A" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></button>';
+    return '<button class="envrow" data-act="open-env" data-id="' + v.id + '" aria-label="Open ' + esc(v.name) + ' envelope"><img src="' + (ART[v.id] || ART.bills) + '" alt=""><span><span class="cap">' + esc(v.name) + '</span><span class="big' + (v.left < 0 && v.everStuffed ? ' red' : (v.everStuffed ? '' : ' faint')) + '">' + (v.everStuffed ? envText(v) : 'Not stuffed yet') + '</span>' + (!v.everStuffed && v.left < 0 ? '<span class="small strong">' + P(-v.left) + ' spent before filling</span>' : '') + '<span class="small">' + P(v.spent) + ' spent ' + per + '. Plan ' + whole(v.plan) + '.</span></span><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#50608A" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></button>';
   }
 
   function eventRow(v) {
@@ -674,7 +678,7 @@
       '<div class="head"><div><div class="small">' + esc(new Date().toLocaleDateString('en-US', { timeZone: c.tz, weekday: 'long', month: 'long', day: 'numeric' })) + '</div><h1 class="greet">' + esc(greeting(isAdmin() ? ((S.data.profiles.find((p) => p.role === 'april') || {}).display_name || 'there') : S.me.display_name)) + '</h1></div><button class="pill iconpill" data-act="themes" aria-expanded="' + S.showThemes + '" aria-label="Themes" title="Themes"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.8-.9 1.8-1.8 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-1 .8-1.8 1.8-1.8H17a4 4 0 0 0 4-4c0-4.4-4-8-9-8z"/><circle cx="7.5" cy="11.5" r="1.1" fill="currentColor"/><circle cx="10" cy="7.5" r="1.1" fill="currentColor"/><circle cx="14.5" cy="7.5" r="1.1" fill="currentColor"/><circle cx="17" cy="11" r="1.1" fill="currentColor"/></svg></button></div>' +
       (S.showThemes ? '<div class="card themes">' + THEMES.map((t, i) => '<button class="themebtn' + (S.theme === i ? ' on' : '') + '" data-act="theme" data-id="' + i + '" aria-pressed="' + (S.theme === i) + '"><span class="sw" style="background:linear-gradient(135deg,' + t.main + ' 50%,' + t.accent + ' 50%)"></span>' + t.name + '</button>').join('') + '</div>' : '') +
       (S.flash ? '<div class="flash" role="status">' + esc(S.flash) + '</div>' : '') + undoSave + cheerCard() + saveCard() +
-      '<div class="homecols"><div class="hcol">' + (ev ? '<div class="hero"><div class="small strong">Left in Everyday ' + (ev.period === 'week' ? 'this week' : 'this month') + '</div><div class="huge' + (ev.left < 0 ? ' red' : '') + '">' + leftText(ev.left) + '</div><div class="small">' + P(ev.spent) + ' spent ' + (ev.period === 'week' ? 'this week' : 'this month') + '.' + esc(guide) + '</div></div>' : '') + stuffCard() +
+      '<div class="homecols"><div class="hcol">' + (ev ? '<div class="hero"><div class="small strong">Left in Everyday ' + (ev.period === 'week' ? 'this week' : 'this month') + '</div><div class="huge' + (ev.left < 0 && ev.everStuffed ? ' red' : (ev.left < 0 ? ' smaller' : '')) + '">' + envText(ev) + '</div><div class="small">' + P(ev.spent) + ' spent ' + (ev.period === 'week' ? 'this week' : 'this month') + '.' + esc(guide) + '</div></div>' : '') + stuffCard() +
       '<h2>My binder</h2>' + c.envs.map(envRow).join('') + '</div><div class="hcol">' + nextCard() + jar() + latestCard +
       '<div class="card"><h2>Where the money sits</h2>' + c.accounts.map((a) => '<div class="line"><span>' + esc(a.name) + '</span><b>' + P(a.balance) + '</b></div>').join('') + '<div class="small">Envelopes are labels on this money. Spending from an envelope also takes it out of the account you paid from.</div></div>' +
       (fromAdmin.length ? '<div class="card soft"><h2>From ' + esc(adminName()) + '</h2>' + fromAdmin.map((l) => '<div class="line"><span>' + esc(l.text) + '</span><span class="small nowrap">' + esc(when(l.at, c.tz)) + '</span></div>').join('') + '</div>' : '') +
@@ -685,7 +689,7 @@
     const c = S.c; const a = S.add; const rules = S.data.settings.guess_rules;
     const g = guessEnvelope(a.note, rules); const amt = num(a.amount);
     const lane = envById(a.unsure ? 'everyday' : a.envelope) || c.envs[0];
-    const tiles = c.envs.filter((v) => v.period !== 'event' || (c.activeEvent && c.activeEvent.status === 'stuffed')).map((v) => { const on = !a.unsure && a.envelope === v.id; return '<button class="tile' + (on ? ' on' : '') + '" style="' + (on ? 'background:' + (TINT[v.id] || '#EEE') : '') + '" data-act="pick-env" data-id="' + v.id + '" aria-pressed="' + on + '"><img src="' + (ART[v.id] || ART.bills) + '" alt=""><span class="cap">' + esc(v.name) + '</span><b>' + (v.everStuffed || v.left < 0 ? leftText(v.left) : 'Not stuffed yet') + '</b><span class="tiny">' + esc(v.hint) + '</span></button>'; }).join('');
+    const tiles = c.envs.filter((v) => v.period !== 'event' || (c.activeEvent && c.activeEvent.status === 'stuffed')).map((v) => { const on = !a.unsure && a.envelope === v.id; return '<button class="tile' + (on ? ' on' : '') + '" style="' + (on ? 'background:' + (TINT[v.id] || '#EEE') : '') + '" data-act="pick-env" data-id="' + v.id + '" aria-pressed="' + on + '"><img src="' + (ART[v.id] || ART.bills) + '" alt=""><span class="cap">' + esc(v.name) + '</span><b>' + (v.everStuffed || v.left < 0 ? envText(v) : 'Not stuffed yet') + '</b><span class="tiny">' + esc(v.hint) + '</span></button>'; }).join('');
     const payIds = a.more ? c.accounts.filter((x) => x.id !== 'savings').map((x) => x.id) : ['bank', 'cash'];
     const short = { bank: 'GoTyme', cash: 'Cash', overflow: 'Overflow', mari: 'MariBank' };
     const pay = payIds.filter((i) => c.accounts.find((x) => x.id === i)).map((i) => '<button class="chip' + (a.account === i ? ' on' : '') + '" data-act="pick-acct" data-id="' + i + '" aria-pressed="' + (a.account === i) + '">' + esc(short[i] || acctName(i)) + '</button>').join('') + (a.more ? '' : '<button class="chip linkish" data-act="more-accts">Other</button>');
@@ -696,6 +700,7 @@
       '<div class="lab">Which envelope?</div><div class="grid2">' + tiles + '<button class="tile dashed' + (a.unsure ? ' on' : '') + '" data-act="unsure" aria-pressed="' + a.unsure + '"><span class="q" aria-hidden="true">?</span><span class="cap">Not sure</span><span class="tiny">Save it anyway. ' + esc(adminName()) + ' will sort it.</span></button></div>' +
       '<button class="textlink" data-act="open-env" data-id="bills">Paying a regular bill? Tick it off here</button>' +
       '<div class="lab">Paid from</div><div class="chips">' + pay + '</div>' +
+      (a.warn ? '<div class="note" role="alert">' + esc(a.warn) + '</div>' : '') +
       '<div id="impact">' + impact(lane, amt) + '</div>' +
       (a.err ? '<div class="err" role="alert">' + esc(a.err) + '</div>' : '') +
       '<button class="btn primary" data-act="save-expense"' + (S.busy ? ' disabled' : '') + '>' + (S.busy ? 'Saving' : 'Save') + '</button><div class="small">The date and time are added for you.</div></div>';
@@ -716,8 +721,8 @@
   function activityScreen() {
     const c = S.c; const rows = c.live.slice(0, 80);
     const one = (e) => { const mine = e.kind === 'expense' && e.created_by === S.user.id && (!e.bill_id || e.pending);
-      return mine ? entryRow(e, c.tz).replace(/<\/div>$/, '<button class="mini slim" data-act="void-entry" data-id="' + e.id + '"' + (S.busy ? ' disabled' : '') + ' aria-label="Remove ' + esc(e.note || 'this expense') + '">Remove</button></div>') : entryRow(e, c.tz); };
-    return '<div class="scroll"><h1>Activity</h1>' + pastMonthsCard() + (rows.length ? '<div class="card list">' + rows.map(one).join('') + '</div><div class="small">Typed something wrong? Remove it and add it again.</div>' : '<div class="card"><div class="small">Nothing yet. Your first expense will show up here.</div></div>') + '</div>';
+      return mine ? entryRow(e, c.tz).replace(/<\/div>$/, '<button class="mini slim" data-act="void-entry" data-id="' + e.id + '"' + (S.busy ? ' disabled' : '') + ' aria-label="Remove ' + esc(e.note || 'this expense') + ', ' + P(e.amount) + ', ' + esc(acctName(e.account)) + '">Remove</button></div>') : entryRow(e, c.tz); };
+    return '<div class="scroll"><h1>Activity</h1>' + (S.removed ? '<div class="flash undo" role="status"><span>' + esc(S.removed.text) + '</span><button class="mini" data-act="unremove"' + (S.busy ? ' disabled' : '') + '>Undo</button></div>' : '') + pastMonthsCard() + (rows.length ? '<div class="card list">' + rows.map(one).join('') + '</div><div class="small">Typed something wrong? Remove it and add it again.</div>' : '<div class="card"><div class="small">Nothing yet. Your first expense will show up here.</div></div>') + '</div>';
   }
 
   function envScreen() {
@@ -726,8 +731,11 @@
     const log = c.live.filter((e) => v.inPeriod(e) && (((e.kind === 'expense' || e.kind === 'stuff') && e.envelope === v.id) || (e.kind === 'env_move' && (e.from_envelope === v.id || e.to_envelope === v.id))));
     const paidCount = c.bills.filter((b) => b.paidEntry).length;
     const billList = v.id !== 'bills' ? '' : '<div class="card"><div class="line"><h2>' + esc(monthName(c.tz)) + ' bills</h2><b class="deep">' + paidCount + ' of ' + c.bills.length + ' paid</b></div>' +
-      c.bills.map((b) => '<div class="row"><div class="grow"><div class="rt' + (b.paidEntry ? ' done' : '') + '">' + esc(b.name) + '</div><div class="small">' + P(b.amount) + ', ' + esc(b.due_note) + '</div></div><button class="mini' + (b.paidEntry ? ' on' : '') + '" data-act="bill" data-id="' + b.id + '" aria-pressed="' + !!b.paidEntry + '"' + (S.busy ? ' disabled' : '') + '>' + (b.paidEntry ? 'Paid' : 'Mark paid') + '</button></div>').join('') +
-      '<div class="small">Tapping Mark paid logs it for you. If the amount was different this month, add it as an expense.</div></div>';
+      c.bills.map((b) => { const ed = S.billEdit && S.billEdit.id === b.id ? S.billEdit : null; const diff = b.paidEntry && Number(b.paidEntry.amount) !== Number(b.amount);
+        return '<div class="row' + (ed ? ' wrap' : '') + '"><div class="grow"><div class="rt' + (b.paidEntry ? ' done' : '') + '">' + esc(b.name) + '</div><div class="small">' + (b.paidEntry ? 'Paid ' + P(b.paidEntry.amount) + ' from ' + esc(acctName(b.paidEntry.account)) + (diff ? '. The usual is ' + P(b.amount) : '') : P(b.amount) + ', ' + esc(b.due_note)) + '</div>' + (!b.paidEntry && !ed ? '<button class="textlink" data-act="bill-other" data-id="' + b.id + '">Paid a different amount?</button>' : '') + '</div>' +
+          (ed ? '' : '<button class="mini' + (b.paidEntry ? ' on' : '') + '" data-act="bill" data-id="' + b.id + '" aria-pressed="' + !!b.paidEntry + '" aria-label="' + (b.paidEntry ? 'Paid. Tap to undo ' : 'Mark paid: ') + esc(b.name) + '"' + (S.busy ? ' disabled' : '') + '>' + (b.paidEntry ? 'Paid' : 'Mark paid') + '</button>') +
+          (ed ? '<div class="billedit"><label for="bill-amt">What you paid for ' + esc(b.name) + '</label><input id="bill-amt" class="field" type="number" inputmode="decimal" value="' + esc(ed.amount) + '" data-bind="billEdit.amount"><div class="lab">Paid from</div><div class="chips">' + ['bank', 'cash'].filter((i) => c.accounts.some((x) => x.id === i)).map((i) => '<button class="chip' + (ed.account === i ? ' on' : '') + '" data-act="bill-acct" data-id="' + i + '" aria-pressed="' + (ed.account === i) + '">' + esc(acctName(i)) + '</button>').join('') + '</div>' + (ed.err ? '<div class="err" role="alert">' + esc(ed.err) + '</div>' : '') + '<div class="two"><button class="btn" data-act="bill-cancel">Cancel</button><button class="btn primary" data-act="bill-save"' + (S.busy ? ' disabled' : '') + '>Save as paid</button></div></div>' : '') + '</div>'; }).join('') +
+      '<div class="small">Tapping Mark paid logs the usual amount for you. If you paid something different this month, tap Paid a different amount. You do not need to add it as an expense too.</div></div>';
     const target = envById(m.to); const mv = num(m.amount);
     const needsOk = !!target && (target.protected_in || v.protected_out);
     const why = !target ? '' : (target.protected_in ? esc(target.name) + ' has a limit you both agreed on, so adding to it needs ' + esc(adminName()) + '\'s OK.' : (v.protected_out ? esc(v.name) + ' money is set aside, so taking from it needs ' + esc(adminName()) + '\'s OK.' : ''));
@@ -757,12 +765,15 @@
     const a = S.ask; const c = S.c; const ex = c.envs.find((v) => v.id === 'extras');
     const mine = S.data.requests.filter((r) => r.kind === 'extra').slice(0, 12);
     const label = { open: 'Waiting for ' + adminName(), approved: 'Approved', declined: 'Not this time', talk: 'Let us talk', done: 'Done', cancelled: 'Cancelled' };
+    const evs = c.events.slice().sort((x, y) => String(y.created_at).localeCompare(String(x.created_at))).slice(0, 6); const evLabel = { asked: 'Waiting for ' + adminName(), funded: 'Approved. The money is on its way', stuffed: 'In your Events envelope', closed: 'Finished', declined: 'Not this time', cancelled: 'Cancelled', talk: 'Let us talk' };
     return '<div class="scroll"><h1>Something extra</h1>' +
       (ex ? '<div class="hero softbg"><div class="small strong">In your Extras envelope</div><div class="huge">' + leftText(ex.left) + '</div><div class="small">The plan is ' + whole(ex.plan) + ' a month.</div></div>' : '') +
       '<div class="card"><label for="ask-t">What do you have in mind?</label><input id="ask-t" class="field" type="text" placeholder="Dance class" value="' + esc(a.title) + '" data-bind="ask.title"><label for="ask-a">How much will it cost?</label><input id="ask-a" class="field" type="number" inputmode="decimal" placeholder="0.00" value="' + esc(a.amount) + '" data-bind="ask.amount">' +
       (a.err ? '<div class="err" role="alert">' + esc(a.err) + '</div>' : '') +
       '<button class="btn primary" data-act="save-ask"' + (S.busy ? ' disabled' : '') + '>Share with ' + esc(adminName()) + '</button></div>' +
-      (mine.length ? '<div class="card"><h2>Your requests</h2>' + mine.map((r) => '<div class="row"><div class="grow"><div class="rt">' + esc(r.title) + '</div><div class="small deep">' + esc(label[r.status] || r.status) + (r.answer_note ? '. ' + esc(r.answer_note) : '') + '</div></div><b class="nowrap">' + P(r.amount) + '</b></div>').join('') + '</div>' : '') + '</div>';
+      (mine.length || evs.length ? '<div class="card"><h2>Your requests</h2>' +
+        evs.map((e) => '<div class="row"><div class="grow"><div class="rt">' + esc(e.name) + ' <span class="tag">Event</span></div><div class="small deep">' + esc(evLabel[e.status] || e.status) + (e.answer_note ? '. ' + esc(e.answer_note) : '') + '</div></div><b class="nowrap">' + P(e.approved !== null && e.approved !== undefined ? e.approved : e.asked) + '</b>' + (e.status === 'asked' ? '<button class="mini slim" data-act="ev-cancel" data-id="' + e.id + '"' + (S.busy ? ' disabled' : '') + ' aria-label="Cancel my request for ' + esc(e.name) + '">Cancel</button>' : '') + '</div>').join('') +
+        mine.map((r) => '<div class="row"><div class="grow"><div class="rt">' + esc(r.title) + '</div><div class="small deep">' + esc(label[r.status] || r.status) + (r.answer_note ? '. ' + esc(r.answer_note) : '') + '</div></div><b class="nowrap">' + P(r.amount) + '</b>' + (r.status === 'open' && r.created_by === S.user.id ? '<button class="mini slim" data-act="ask-cancel" data-id="' + r.id + '"' + (S.busy ? ' disabled' : '') + ' aria-label="Cancel my request for ' + esc(r.title) + '">Cancel</button>' : '') + '</div>').join('') + '</div>' : '') + '</div>';
   }
 
   // ---------- weekly balance check ----------
@@ -775,16 +786,25 @@
   const gapText = (d) => P(Math.abs(d)) + (d < 0 ? ' short' : ' extra');
 
   function checkScreen() {
-    const k = S.chk; const c = S.c; const rows = k.done ? gapsNow() : [];
+    const k = S.chk; const c = S.c; let rows = k.done ? gapsNow() : [];
+    const sig = c.live.length + ':' + (c.live[0] ? c.live[0].id : '');
+    if (rows.length && rows.every((r) => r.d === 0)) { if (!k.okSig) { k.okSig = sig; k.okAt = new Date().toISOString(); } }
+    else if (rows.length && k.okSig && k.okSig !== sig && k.away) {
+      // It all matched, then something was added. Both numbers were right at their own time, so this is not a difference.
+      k.last = 'Your last check, ' + when(k.okAt, c.tz) + ', matched on everything you counted.'; k.vals = {}; k.done = false; k.open = ''; k.fix = null; k.okSig = ''; k.recorded = []; rows = [];
+    } else if (rows.length) k.okSig = '';
+    k.away = false;          // only activity from outside this screen makes a finished check old; fixes and undos made here do not
     const fields = c.accounts.map((a) => '<label for="chk-' + a.id + '">' + esc(a.id === 'cash' ? 'Cash you counted' : a.name + ' shows') + '</label><input id="chk-' + a.id + '" class="field" type="number" inputmode="decimal" placeholder="0.00" value="' + esc(k.vals[a.id] || '') + '" data-chk="' + a.id + '">').join('');
     const openN = rows.filter((r) => r.open).length, waitN = rows.filter((r) => r.waiting).length, okN = rows.filter((r) => r.d === 0).length;
     const title = !rows.length ? '' : (openN ? 'Something is off' : (waitN ? 'Saved for review' : (okN === c.accounts.length ? 'Everything matches' : okN + ' of ' + c.accounts.length + ' balances match')));
     const summary = [openN ? openN + (openN === 1 ? ' needs a look' : ' need a look') : '', waitN ? waitN + ' waiting for review' : '', okN ? okN + (okN === 1 ? ' matches' : ' match') : ''].filter((x) => x).join(', ');
+    const openRows = rows.filter((r) => r.open); const mateOf = {};
+    [(x, y) => r2(x.d + y.d) === 0, (x, y) => x.d * y.d < 0 && Math.abs(x.d + y.d) <= Math.max(20, Math.abs(x.d) * 0.02)].forEach((fits) => { openRows.forEach((x) => { if (mateOf[x.a.id]) return; const y = openRows.find((o) => o !== x && !mateOf[o.a.id] && fits(x, o)); if (y) { mateOf[x.a.id] = y; mateOf[y.a.id] = x; } }); });
     const card = (r) => { const a = r.a; const open = k.open === a.id; const short = r.d < 0; const mag = Math.abs(r.d);
       const color = r.d === 0 ? '#2F8F5B' : (r.waiting ? '#6B7BA6' : (short ? '#C0392B' : '#D9822B'));
       const status = r.d === 0 ? 'Matches' : (r.waiting ? 'Waiting for review' : gapText(r.d));
       const fx = r.open && k.fix && k.fix.acct === a.id ? k.fix : null;
-      const mate = r.open ? rows.find((o) => o.a.id !== a.id && o.open && o.d * r.d < 0 && Math.abs(o.d + r.d) <= Math.max(20, mag * 0.02)) : null;
+      const mate = r.open ? (mateOf[a.id] || null) : null;
       const hAmt = mate ? Math.min(mag, Math.abs(mate.d)) : 0; const hFrom = mate ? (short ? a : mate.a) : null; const hTo = mate ? (short ? mate.a : a) : null;
       let body = '';
       if (open) {
@@ -800,6 +820,7 @@
       return '<div class="chkrow"><button class="chkhead" data-act="chk-open" data-id="' + a.id + '" aria-expanded="' + open + '"><span class="dot" style="background:' + color + '"></span><span class="grow rt">' + esc(a.name) + '</span><span class="small strong" style="color:' + color + '">' + status + '</span><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#50608A" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" style="transform:rotate(' + (open ? 180 : 0) + 'deg)"><path d="M6 9l6 6 6-6"/></svg></button>' + body + '</div>'; };
     const rec = k.recorded.map((id) => c.live.find((e) => e.id === id)).filter((e) => e);
     return '<div class="scroll"><h1>Balance check</h1><div class="small">Once a week, open GoTyme, count your cash, and type what you see. Leave a box empty to skip it.</div>' +
+      (k.last && !rows.length ? '<div class="card soft tight" role="status"><div class="small strong">' + esc(k.last) + '</div><div class="small">You have added things since then, so nothing is wrong. Count again whenever you want a fresh check.</div></div>' : '') +
       '<div class="card">' + fields + '<div class="small">The app keeps its own numbers hidden until you check, so your count is your own.</div><button class="btn primary" data-act="chk-run"' + (S.busy ? ' disabled' : '') + '>Check</button></div>' +
       (rows.length ? '<div class="card" role="status"><div class="script">' + title + '</div><div class="small strong">' + summary + '</div>' + rows.map(card).join('') + '<div class="small">Nothing changes until you choose. Tap an account to see what you can do.</div></div>' : '') +
       (rec.length ? '<div class="card"><h2>Recorded just now</h2>' + rec.map((e) => '<div class="row"><div class="grow"><div class="rt">' + esc(e.kind === 'transfer' ? acctName(e.from_account) + ' to ' + acctName(e.to_account) : 'Money in to ' + acctName(e.to_account)) + '</div><div class="small">' + P(e.amount) + '</div></div><button class="mini" data-act="void-entry" data-id="' + e.id + '"' + (S.busy ? ' disabled' : '') + '>Undo</button></div>').join('') + '</div>' : '') +
@@ -944,6 +965,7 @@
     if (c.spare < 0) att.push(['#6B7B83', P(-c.spare) + ' more is needed to finish ' + c.next.thisName + '\'s envelopes.']);
     const pendOver = r2(c.pendingTotal - c.pendingSav);
     if (c.pendingTotal > 0) att.push(['#6B7B83', P(c.pendingTotal) + ' is waiting for ' + aprilName() + ' to move into ' + (pendOver > 0 ? (c.pendingSav > 0 ? 'savings and Overflow' : 'Overflow') : 'savings') + '.']);
+    if (c.unbacked >= 1) att.push(['#B5471B', 'Her envelopes hold ' + P(c.unbacked) + ' more than Checking and Cash together. Envelopes are only backed by those two accounts. This usually means an expense was paid from another account and later removed, or money was moved out of Checking.']);
     if (needPurpose.length) att.push(['#D9A441', needPurpose.length + (needPurpose.length === 1 ? ' send needs' : ' sends need') + ' a purpose, ' + P(needPurpose.reduce((s, x) => s + Number(x.php), 0)) + ' to label.']);
     const attention = att.length ? '<h3>Worth knowing</h3>' + att.map((a) => '<div class="attn"><span class="dot" style="background:' + a[0] + '"></span><span>' + esc(a[1]) + '</span></div>').join('') : '';
 
@@ -1131,14 +1153,15 @@
     },
     'clear-done'() { S.done = []; render(); },
     'void-entry'(el) { if (outboxAll().some((x) => x.row.id === el.dataset.id)) { outboxDrop(el.dataset.id); applyLocal(); render(); return; }
-      run(async () => { await S.api.updateEntry(el.dataset.id, { voided: true }); S.chk.recorded = S.chk.recorded.filter((x) => x !== el.dataset.id); if (S.lastSave === el.dataset.id) { S.lastSave = null; S.flash = ''; } await refresh(); }); },
+      const gone = S.c.live.find((e) => e.id === el.dataset.id);
+      run(async () => { await S.api.updateEntry(el.dataset.id, { voided: true }); if (gone && gone.kind === 'expense' && S.tab === 'activity') S.removed = { id: gone.id, text: (gone.note || 'Expense') + ', ' + P(gone.amount) + ' removed.' }; S.chk.recorded = S.chk.recorded.filter((x) => x !== el.dataset.id); if (S.lastSave === el.dataset.id) { S.lastSave = null; S.flash = ''; } await refresh(); }); },
     'chk-run'() {
       const k = S.chk; const rows = S.c.accounts.filter((a) => num(k.vals[a.id]) !== null);
       if (!rows.length) { S.error = 'Type at least one balance first.'; render(); return; }
       run(async () => {
         const counted = {}, expected = {}; rows.forEach((a) => { counted[a.id] = num(k.vals[a.id]); expected[a.id] = a.balance; });
         await S.api.addCheck({ counted: counted, expected: expected });
-        k.done = true; const first = gapsNow().find((r) => r.open); k.open = first ? first.a.id : ''; k.fix = null;
+        k.done = true; k.okSig = ''; k.last = ''; const first = gapsNow().find((r) => r.open); k.open = first ? first.a.id : ''; k.fix = null;
       });
     },
     'chk-open'(el) { const k = S.chk; k.open = k.open === el.dataset.id ? '' : el.dataset.id; k.fix = null; render(); },
@@ -1179,7 +1202,7 @@
     'stuff-note'(el) { const st = S.stuff; st.counted.push(+el.dataset.id); flip(1); render(); },
     'stuff-all'() { const st = S.stuff; const seq = seqOf(st.queue[st.i].notes); const have = {}; st.counted.forEach((d) => { have[d] = (have[d] || 0) + 1; }); let added = 0; seq.forEach((d) => { if (have[d]) have[d]--; else { st.counted.push(d); added++; } }); flip(added); render(); },
     'stuff-undo'() { S.stuff.counted.pop(); render(); },
-    'stuff-next'() { run(async () => { await saveCounted(); const st = S.stuff; if (st.i < st.queue.length - 1) { st.i++; st.counted = []; await refresh(); } else { await refresh(); const was = st.replay; S.stuff = null; S.tab = 'home'; S.flash = was ? 'That was a replay. Nothing changed.' : 'Your envelopes are stuffed.'; } }); },
+    'stuff-next'() { run(async () => { await saveCounted(); const st = S.stuff; if (st.i < st.queue.length - 1) { st.i++; st.counted = []; await refresh(); } else { await refresh(); const was = st.replay; S.stuff = null; S.tab = 'home'; S.flash = was ? 'That was a replay. Nothing changed.' : (S.c.queue.length ? 'Nice. There is a little more to count in, just below.' : 'Your envelopes are stuffed.'); } }); },
     'stuff-later'() { run(async () => { await saveCounted(); await refresh(); S.stuff = null; S.tab = 'home'; }); },
     'log-send'() {
       const v = num(S.send.amount);
@@ -1211,20 +1234,26 @@
     'reset-cancel'() { S.confirmReset = false; render(); },
     'reset-stuff'() { run(async () => { const rows = S.c.live.filter((e) => e.kind === 'stuff'); for (const e of rows) await S.api.updateEntry(e.id, { voided: true }); S.confirmReset = false; if (rows.length) await S.api.addLog({ text: 'Stuffing was reset. The money is ready to stuff again.' }); await refresh(); }); },
     'undo-send'() { run(async () => { const e = S.c.live.find((x) => x.kind === 'send'); if (e) await S.api.updateEntry(e.id, { voided: true }); await refresh(); }); },
-    tab(el) { if (el.dataset.id !== 'home' && el.dataset.id !== 'savings') S.lastSave = null; S.tab = el.dataset.id; S.flash = S.tab === 'home' ? S.flash : ''; S.showThemes = false; render(); },
+    tab(el) {
+      if (S.tab === 'stuff' && S.stuff && !S.stuff.replay && S.stuff.counted.length) { const to = el.dataset.id; run(async () => { await saveCounted(); await refresh(); S.stuff = null; S.tab = to; S.flash = to === 'home' ? 'Saved what you counted. The rest is waiting for you.' : ''; }); return; }
+      if (S.tab === 'stuff') S.stuff = null;
+      if (S.tab === 'check' && S.chk.done && el.dataset.id !== 'check') S.chk.away = true;
+      if (el.dataset.id !== 'home' && el.dataset.id !== 'savings') S.lastSave = null; S.tab = el.dataset.id; S.flash = S.tab === 'home' ? S.flash : ''; S.showThemes = false; render(); },
     themes() { S.showThemes = !S.showThemes; render(); },
     theme(el) { S.theme = +el.dataset.id; store.set('binder-theme', String(S.theme)); render(); },
     view(el) { S.view = el.dataset.id === 'april' ? 'april' : null; S.tab = 'home'; render(); },
     'open-env'(el) { S.openEnv = el.dataset.id; S.tab = 'env'; S.move = { to: '', amount: '', err: '' }; render(); },
     'pick-env'(el) { S.add.envelope = el.dataset.id; S.add.touched = true; S.add.unsure = false; render(); },
     unsure() { S.add.unsure = !S.add.unsure; S.add.touched = false; render(); },
-    'pick-acct'(el) { S.add.account = el.dataset.id; render(); },
+    'pick-acct'(el) { S.add.account = el.dataset.id; S.add.warn = ''; S.add.okShort = ''; render(); },
     'more-accts'() { S.add.more = true; render(); },
     'move-to'(el) { S.move.to = el.dataset.id; S.move.err = ''; render(); },
     reload() { run(async () => { await refresh(); }); },
     'name-edit'() { S.nameEdit = { value: S.data.settings.dash_name || '' }; render(); const f = document.getElementById('dash-name'); if (f) f.focus(); },
     'name-cancel'() { S.nameEdit = null; render(); },
     'name-save'() { const v = String(S.nameEdit.value || '').trim().slice(0, 30); run(async () => { await S.api.setSetting('dash_name', v); S.nameEdit = null; await refresh(); }); },
+    'unremove'() { const r = S.removed; if (!r) return; run(async () => { await S.api.updateEntry(r.id, { voided: false }); S.removed = null; await refresh(); }); },
+    'ask-cancel'(el) { run(async () => { await S.api.updateRequest(el.dataset.id, { status: 'cancelled' }); await refresh(); }); },
     'cheer-ok'() { store.set('binder-cheer', S.c.monthKey); render(); },
     scenario(el) {
       if (!S.api || !S.api.demo) return;          // never outside practice or the demo
@@ -1254,6 +1283,11 @@
       const a = S.add; const v = num(a.amount);
       if (v === null || v <= 0) { a.err = 'Type an amount first.'; render(); return; }
       a.err = '';
+      const acct = S.c.accounts.find((x) => x.id === a.account); const key = a.account + '|' + r2(v);
+      if (acct && r2(acct.balance - v) < 0 && a.okShort !== key) {
+        a.okShort = key; a.warn = 'You have ' + P(Math.max(0, acct.balance)) + ' in ' + acct.name + '. This is ' + P(r2(v - Math.max(0, acct.balance))) + ' more. Did you pay another way? Pick it under Paid from. If this is right, tap Save again.'; a.more = true; render(); return;
+      }
+      a.warn = '';
       run(async () => {
         const env = a.unsure ? 'everyday' : a.envelope;
         const row = { id: uuid(), occurred_at: new Date().toISOString(), kind: 'expense', amount: r2(v), note: a.note.trim(), envelope: env, account: a.account, unsure: a.unsure };
@@ -1267,11 +1301,21 @@
       });
     },
     'sync-now'() { run(async () => { outbox().forEach((x) => { if (x.failed) outboxPatch(x.row.id, { failed: '' }); }); const n = await flush(); await refresh(); if (S.offline) S.error = 'Still no connection. Your expenses are safe on this phone and will send later.'; else if (n) S.flash = n === 1 ? 'Your waiting expense was sent.' : 'Your ' + n + ' waiting expenses were sent.'; }); },
+    'bill-other'(el) { const b = S.c.bills.find((x) => x.id === el.dataset.id); if (!b) return; S.billEdit = { id: b.id, amount: String(b.amount), account: 'bank', err: '' }; render(); const f = document.getElementById('bill-amt'); if (f) { f.focus(); f.select && f.select(); } },
+    'bill-acct'(el) { if (S.billEdit) { S.billEdit.account = el.dataset.id; render(); } },
+    'bill-cancel'() { S.billEdit = null; render(); },
+    'bill-save'() {
+      const ed = S.billEdit; const b = ed && S.c.bills.find((x) => x.id === ed.id); if (!b) return; const v = num(ed.amount);
+      if (v === null || v <= 0) { ed.err = 'Type what you paid.'; render(); return; }
+      if (b.paidEntry) { S.billEdit = null; render(); return; }          // already paid: never a second entry
+      run(async () => { await S.api.addEntry({ kind: 'expense', amount: r2(v), note: b.name, envelope: 'bills', account: ed.account, bill_id: b.id }); S.billEdit = null; await refresh(); });
+    },
     bill(el) {
       const b = S.c.bills.find((x) => x.id === el.dataset.id); if (!b) return;
       run(async () => {
-        if (b.paidEntry) await S.api.updateEntry(b.paidEntry.id, { voided: true });
-        else await S.api.addEntry({ kind: 'expense', amount: Number(b.amount), note: b.name, envelope: 'bills', account: 'bank', bill_id: b.id });
+        await refresh(); const now = S.c.bills.find((x) => x.id === b.id) || b;          // look again first, so two quick taps cannot log it twice
+        if (b.paidEntry) { if (now.paidEntry) await S.api.updateEntry(now.paidEntry.id, { voided: true }); }
+        else if (!now.paidEntry) await S.api.addEntry({ kind: 'expense', amount: Number(b.amount), note: b.name, envelope: 'bills', account: 'bank', bill_id: b.id });
         await refresh();
       });
     },
@@ -1341,7 +1385,7 @@
         const sv = document.getElementById('send-sav'); if (sv) sv.textContent = sendSavText();
       }
       if (el.dataset.live === 'add') {
-        const a = S.add; const g = guessEnvelope(a.note, S.data.settings.guess_rules);
+        const a = S.add; if (a.err || a.warn) { a.err = ''; a.warn = ''; document.querySelectorAll('.scroll > .err, .scroll > .note').forEach((x) => x.remove()); } const g = guessEnvelope(a.note, S.data.settings.guess_rules);
         if (el.dataset.bind === 'add.note' && g && !a.touched && !a.unsure && a.envelope !== g) { a.envelope = g; render(); const n = document.getElementById('note'); if (n) { n.focus(); try { n.setSelectionRange(n.value.length, n.value.length); } catch (e) {} } return; }
         const gl = document.getElementById('guess'); if (gl) gl.innerHTML = guessLine(g);
         const im = document.getElementById('impact'); if (im) im.innerHTML = impact(envById(a.unsure ? 'everyday' : a.envelope), num(a.amount));
