@@ -100,8 +100,10 @@
     if (by.bills) needs.push({ id: 'bills', need: Math.max(0, r2(unpaidAll - Math.max(0, by.bills.left) - billsSoon)), later: true });
     // Split what is ready to stuff across those needs.
     // Savings money that came with a send and has not been moved to Savings yet. It is not spending money.
-    const movedBy = {}; live.forEach((e) => { if (e.kind === 'transfer' && e.meta && e.meta.send_id) movedBy[e.meta.send_id] = r2((movedBy[e.meta.send_id] || 0) + Number(e.amount)); });
-    const pendingSaves = live.filter((e) => e.kind === 'send' && e.meta && Number(e.meta.savings) > 0).map((e) => ({ id: e.id, amount: r2(Number(e.meta.savings) - (movedBy[e.id] || 0)), sent: Number(e.amount), plan: r2(Number(e.meta.plan || 0)), target: e.meta.target || '', at: e.occurred_at })).filter((x) => x.amount > 0);
+    const movedBy = {}; live.forEach((e) => { if (e.kind === 'transfer' && e.meta && e.meta.send_id) { const k = e.meta.send_id + '|' + (e.to_account === 'overflow' ? 'overflow' : 'savings'); movedBy[k] = r2((movedBy[k] || 0) + Number(e.amount)); } });
+    // For each send the Overflow part is listed before the savings part. Her card takes the last one, so savings is asked for first.
+    const pendingSaves = []; live.filter((e) => e.kind === 'send' && e.meta).forEach((e) => { ['overflow', 'savings'].forEach((dest) => { const amt = r2(Number(e.meta[dest] || 0) - (movedBy[e.id + '|' + dest] || 0)); if (amt > 0) pendingSaves.push({ id: e.id, dest: dest, amount: amt, sent: Number(e.amount), plan: r2(Number(e.meta.plan || 0)), target: e.meta.target || '', at: e.occurred_at }); }); });
+    const pendingSav = r2(pendingSaves.filter((x) => x.dest === 'savings').reduce((s, x) => s + x.amount, 0));
     const pendingTotal = r2(pendingSaves.reduce((s, x) => s + x.amount, 0));
     const free = Math.max(0, r2(pool - reserved - pendingTotal));
     let rest = free; const alloc = {};
@@ -119,7 +121,7 @@
     // Anything this month still lacks comes first and in full. Next month is spread over the sends that are left.
     const perSend = Math.ceil((Math.max(0, -spare) + Math.max(0, nextNeed - Math.max(0, spare)) / sendsLeft) / 50) * 50;
     const next = { name: MONTHS[tp.m % 12], thisName: MONTHS[tp.m - 1], need: nextNeed, have: nextHave, left: r2(nextNeed - nextHave), pct: nextNeed ? Math.round(nextHave / nextNeed * 100) : 0, ready: nextNeed > 0 && nextHave >= nextNeed, dim: dim, day: tp.d };
-    return { tz: tz, envs: envs, accounts: accounts, bills: bills, live: live, pool: free, needs: needs, weekNeed: weekNeed, suggestSend: Math.max(0, Math.ceil((weekNeed - free) / 50) * 50), queue: queue, events: events, activeEvent: activeEvent, pendingSaves: pendingSaves, pendingTotal: pendingTotal, spare: spare, next: next, perSend: perSend, sendsLeft: sendsLeft };
+    return { tz: tz, envs: envs, accounts: accounts, bills: bills, live: live, pool: free, needs: needs, weekNeed: weekNeed, suggestSend: Math.max(0, Math.ceil((weekNeed - free) / 50) * 50), queue: queue, events: events, activeEvent: activeEvent, pendingSaves: pendingSaves, pendingTotal: pendingTotal, pendingSav: pendingSav, spare: spare, next: next, perSend: perSend, sendsLeft: sendsLeft };
   }
 
   function seqOf(amount) {
@@ -182,7 +184,7 @@
           sb.from('events').select('*').order('created_at', { ascending: false }).limit(100),
           sb.from('sends').select('*').order('sent_at', { ascending: false }).limit(1000),
           sb.from('history').select('month,account,note,amount,category').limit(1000),
-          sb.from('balance_checks').select('id,created_at').order('created_at', { ascending: false }).limit(1)
+          sb.from('balance_checks').select('id,created_at,counted,expected').order('created_at', { ascending: false }).limit(30)
         ]);
         const soft = (res) => (res.error ? [] : res.data);
         const st = {}; must(settings).forEach((r) => { st[r.key] = r.value; });
@@ -198,6 +200,7 @@
       async addCheck(row) { return must(await sb.from('balance_checks').insert(row).select().single()); },
       async updateEnvelope(id, patch) { return must(await sb.from('envelopes').update(patch).eq('id', id).select().single()); },
       async upsertSends(rows) { return must(await sb.from('sends').upsert(rows, { onConflict: 'source_id' }).select('id')); },
+      async updateSend(id, patch) { return must(await sb.from('sends').update(patch).eq('id', id).select().single()); },
       async setSetting(key, value) { return must(await sb.from('settings').upsert({ key: key, value: value }, { onConflict: 'key' }).select()); }
     };
   }
@@ -215,7 +218,8 @@
       async addLog(row) { const l = Object.assign({ id: id(), at: new Date().toISOString(), by: me }, row); db.log.unshift(l); return clone(l); },
       async addEvent(row) { const e = Object.assign({ id: id(), created_at: new Date().toISOString(), created_by: me, status: 'asked', approved: null, answer_note: '' }, row); db.events.unshift(e); return clone(e); },
       async updateEvent(i, patch) { const e = db.events.find((x) => x.id === i); Object.assign(e, patch); return clone(e); },
-      async addCheck() { db.checks.unshift({ id: id(), created_at: new Date().toISOString() }); return {}; },
+      async addCheck(row) { db.checks.unshift(Object.assign({ id: id(), created_at: new Date().toISOString() }, row || {})); return {}; },
+      async updateSend(i, patch) { const s = db.sends.find((x) => x.id === i); Object.assign(s, patch); return clone(s); },
       async updateEnvelope(i, patch) { const v = db.envelopes.find((x) => x.id === i); Object.assign(v, patch); return clone(v); },
       async setSetting(key, value) { db.settings[key] = value; return {}; },
       async upsertSends(rows) { rows.forEach((r) => { const old = db.sends.find((x) => x.source_id === r.source_id); if (old) Object.assign(old, r); else db.sends.push(Object.assign({ id: id() }, r)); }); return rows; }
@@ -233,7 +237,7 @@
       async signOut() { mem = null; return real.signOut(); },
       async loadAll() { if (!mem) mem = memoryStore(JSON.parse(JSON.stringify(await real.loadAll())), user.id, id); return mem.loadAll(); }
     };
-    ['addEntry', 'updateEntry', 'addRequest', 'updateRequest', 'addLog', 'addEvent', 'updateEvent', 'addCheck', 'updateEnvelope', 'setSetting', 'upsertSends'].forEach((k) => { api[k] = function () { return mem.ops[k].apply(null, arguments); }; });
+    ['addEntry', 'updateEntry', 'addRequest', 'updateRequest', 'addLog', 'addEvent', 'updateEvent', 'addCheck', 'updateEnvelope', 'setSetting', 'upsertSends', 'updateSend'].forEach((k) => { api[k] = function () { return mem.ops[k].apply(null, arguments); }; });
     return api;
   }
 
@@ -493,7 +497,7 @@
   function jarArt(pct) {
     const order = [1000, 500, 1000, 200, 100, 1000, 500, 50, 1000, 200];
     const notes = order.map((d, i) => { const lift = (9 - i) / 9; return '<img alt="" src="art/note-' + d + '.webp" style="left:' + (15 + ((i * 29) % 3) * 10 + ((i * 7) % 3)) + '%;top:' + (76 - lift * Math.max(0, pct * 61 - 15)) + '%;transform:rotate(' + ((((i * 47) % 9) - 4) * 5) + 'deg)">'; }).join('');
-    return '<div class="jar' + (S.lastSave ? ' fill' : '') + '" aria-hidden="true"><img src="art/jar-back.webp" alt=""><div class="jarcash" style="-webkit-mask-image:url(art/jar-cash-mask.webp);mask-image:url(art/jar-cash-mask.webp)">' + (pct > 0.02 ? notes : '') + '</div><img src="art/jar-front.webp" alt=""></div>';
+    return '<div class="jar' + (S.lastSave && !S.lastOver ? ' fill' : '') + '" aria-hidden="true"><img src="art/jar-back.webp" alt=""><div class="jarcash" style="-webkit-mask-image:url(art/jar-cash-mask.webp);mask-image:url(art/jar-cash-mask.webp)">' + (pct > 0.02 ? notes : '') + '</div><img src="art/jar-front-v2.webp" alt=""></div>';
   }
 
   function jar() {
@@ -504,7 +508,7 @@
     const next = CHARMS.find((c) => sav.balance < c[0]);
     void notes;
     const charms = '<div class="charms">' + CHARMS.map((c) => '<img src="' + c[1] + '" alt="' + (sav.balance >= c[0] ? 'Earned: ' : 'Not yet: ') + whole(c[0]) + ' charm" class="' + (sav.balance >= c[0] ? '' : 'locked') + '">').join('') + '</div>';
-    return '<button class="card jarbtn" data-act="tab" data-id="savings" aria-label="Open our savings jar, ' + Math.round(pct * 100) + ' percent full"><span class="jarcard">' + jarArt(pct) + '<span class="jartext"><span class="script">Our savings jar</span><span class="big">' + P(sav.balance) + '</span><span class="small">' + Math.round(pct * 100) + '% of the ' + whole(goal) + ' goal</span></span><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#50608A" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></span>' + charms + '<span class="small">' + (next ? 'Your next charm: just ' + P(next[0] - sav.balance) + ' until you unlock the ' + next[2] + '.' : 'Every charm is earned. The jar is full.') + '</span></button>';
+    return '<button class="card jarbtn" data-act="tab" data-id="savings" aria-label="Open our savings jar, ' + Math.round(pct * 100) + ' percent full"><span class="jarcard">' + jarArt(pct) + '<span class="jartext"><span class="script">Our savings jar</span><span class="big">' + P(sav.balance) + '</span><span class="small">' + Math.round(pct * 100) + '% of the ' + whole(goal) + ' goal</span>' + (sav.balance < goal ? '<span class="small strong">' + P(goal - sav.balance) + ' to go</span>' : '') + '</span><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#50608A" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></span>' + charms + '<span class="small">' + (next ? 'Your next charm: just ' + P(next[0] - sav.balance) + ' until you unlock the ' + next[2] + '.' : 'Every charm is earned. The jar is full.') + '</span></button>';
   }
 
   // Her savings jar on its own screen: the big jar, every charm, how it is filling, and what has gone in and out.
@@ -519,7 +523,7 @@
     const first = recent.length ? Math.min.apply(null, recent.map((e) => new Date(e.occurred_at).getTime())) : 0; const weeks = recent.length ? Math.max(1, Math.round((Date.now() - first) / 604800000) + 1) : 0;
     const pace = weeks && recent.length >= 2 ? recent.reduce((s, e) => s + Number(e.amount), 0) / weeks : 0; const weeksToGo = pace > 0 ? Math.ceil(left / pace) : 0;
     const fullBy = weeksToGo ? new Date(Date.now() + weeksToGo * 604800000).toLocaleDateString('en-US', { timeZone: c.tz, month: 'long', year: 'numeric' }) : '';
-    const paceLine = left <= 0 ? 'The jar is full. You did it.' : (pace > 0 ? 'At about ' + whole(Math.round(pace / 50) * 50) + ' a week, the jar is full in about ' + weeksToGo + (weeksToGo === 1 ? ' week' : ' weeks') + ', around ' + fullBy + '.' : 'Each time ' + adminName() + ' sends money, part of it is for this jar.');
+    const paceLine = left <= 0 ? (next ? 'The jar is full. ' : '') + 'You did it. Anything extra now goes to Overflow.' : (pace > 0 ? 'At about ' + whole(Math.round(pace / 50) * 50) + ' a week, the jar is full in about ' + weeksToGo + (weeksToGo === 1 ? ' week' : ' weeks') + ', around ' + fullBy + '.' : 'Each time ' + adminName() + ' sends money, part of it is for this jar.');
     const charmName = (x) => x[2].charAt(0).toUpperCase() + x[2].slice(1) + ' charm';
     return '<div class="scroll"><button class="pill back" data-act="tab" data-id="home">‹ My binder</button>' +
       '<h1>Our savings jar</h1>' +
@@ -556,21 +560,27 @@
   }
 
   // How a send splits between the plan and the savings jar. The dashboard prefills this and it can be changed there.
-  function splitFor(amount) {
-    const c = S.c; const sav = c.accounts.find((a) => a.id === 'savings'); const goal = Number(S.data.settings.savings_goal) || 100000;
-    const plan = sav && sav.balance + c.pendingTotal >= goal ? amount : Math.min(amount, c.perSend);
-    return { plan: r2(plan), savings: r2(amount - plan) };
+  function splitFor(amount, planPart) {
+    const c = S.c; const sav = c.accounts.find((x) => x.id === 'savings'); const goal = Number(S.data.settings.savings_goal) || 100000;
+    let plan = planPart === undefined ? Math.min(amount, c.perSend) : planPart; const rest = r2(amount - plan);
+    // The jar takes what it has room for. Past the goal, the rest is for Overflow.
+    const room = sav ? Math.max(0, r2(goal - sav.balance - c.pendingSav)) : 0;
+    const savings = Math.min(rest, room); let overflow = r2(rest - savings);
+    if (overflow > 0 && !c.accounts.some((x) => x.id === 'overflow')) { plan = r2(plan + overflow); overflow = 0; }
+    return { plan: r2(plan), savings: r2(savings), overflow: overflow };
   }
 
   function saveCard() {
     const c = S.c; const p = c.pendingSaves[c.pendingSaves.length - 1]; if (!p) return '';
-    if (S.saveLater) return '<button class="replaycard" data-act="save-later"><span class="rtext"><span class="small strong">' + P(c.pendingTotal) + ' is waiting for your savings jar</span><span class="small">Tap here when you are ready to move it.</span></span></button>';
-    const rest = r2(p.sent - p.amount);
+    const over = p.dest === 'overflow'; const same = c.pendingSaves.filter((x) => x.id === p.id);
+    const amt = (dest) => same.filter((x) => x.dest === dest).reduce((s, x) => s + x.amount, 0);
+    if (S.saveLater) return '<button class="replaycard" data-act="save-later"><span class="rtext"><span class="small strong">' + P(c.pendingTotal) + (c.pendingSaves.some((x) => x.dest === 'overflow') ? ' is waiting to be moved' : ' is waiting for your savings jar') + '</span><span class="small">Tap here when you are ready to move it.</span></span></button>';
     return '<div class="savecard"><div class="small strong">Money from ' + esc(adminName()) + '</div><div class="big">' + P(p.sent) + ' arrived</div>' +
-      (rest > 0 ? '<div class="line"><span>Set aside for ' + esc(p.target || c.next.name) + '</span><b>' + P(rest) + '</b></div>' : '') +
-      '<div class="line"><span>For your savings jar</span><b>' + P(p.amount) + '</b></div>' +
-      '<div class="small">Open GoTyme and move ' + P(p.amount) + ' from Checking to Savings. Come back here when you are done.</div>' +
-      '<button class="btn primary" data-act="save-moved" data-id="' + p.id + '"' + (S.busy ? ' disabled' : '') + '>I moved it</button><button class="textlink center" data-act="save-later">Remind me later</button></div>';
+      (p.plan > 0 ? '<div class="line"><span>Set aside for ' + esc(p.target || c.next.name) + '</span><b>' + P(p.plan) + '</b></div>' : '') +
+      (amt('savings') > 0 ? '<div class="line"><span>For your savings jar</span><b>' + P(amt('savings')) + '</b></div>' : '') +
+      (amt('overflow') > 0 ? '<div class="line"><span>For Overflow</span><b>' + P(amt('overflow')) + '</b></div>' : '') +
+      '<div class="small">' + (over ? 'Your savings jar is full, so this part goes to Overflow. ' : '') + 'Open GoTyme and move ' + P(p.amount) + ' from Checking to ' + (over ? 'Overflow' : 'Savings') + '. Come back here when you are done.</div>' +
+      '<button class="btn primary" data-act="save-moved" data-id="' + p.id + '" data-dest="' + p.dest + '"' + (S.busy ? ' disabled' : '') + '>I moved it</button><button class="textlink center" data-act="save-later">Remind me later</button></div>';
   }
 
   function nextCard() {
@@ -585,12 +595,14 @@
     const guide = ev && ev.period === 'month' && ev.left > 0 && daysLeft >= 7 && !c.queue.some((q) => q.id === 'everyday') ? ' That is about ' + whole(Math.floor(ev.left / (daysLeft / 7) / 50) * 50) + ' a week for the rest of ' + c.next.thisName + '.' : '';
     const undoSave = S.lastSave && c.live.some((e) => e.id === S.lastSave) ? '<button class="textlink center" data-act="void-entry" data-id="' + S.lastSave + '"' + (S.busy ? ' disabled' : '') + '>Undo that move</button>' : '';
     const fromAdmin = S.data.log.filter((l) => S.admin && l.by === S.admin.id).slice(0, 4);
+    const latest = c.live.slice(0, 3);
+    const latestCard = latest.length ? '<div class="card list latest"><div class="line"><h2>Latest</h2><button class="textlink" data-act="tab" data-id="activity">See all</button></div>' + latest.map((e) => entryRow(e, c.tz)).join('') + '</div>' : '';
     return '<div class="scroll">' +
-      '<div class="head"><div><div class="small">' + esc(monthName(c.tz)) + '</div><h1 class="greet">' + esc(greeting(isAdmin() ? ((S.data.profiles.find((p) => p.role === 'april') || {}).display_name || 'there') : S.me.display_name)) + '</h1></div><button class="pill iconpill" data-act="themes" aria-expanded="' + S.showThemes + '" aria-label="Themes" title="Themes"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.8-.9 1.8-1.8 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-1 .8-1.8 1.8-1.8H17a4 4 0 0 0 4-4c0-4.4-4-8-9-8z"/><circle cx="7.5" cy="11.5" r="1.1" fill="currentColor"/><circle cx="10" cy="7.5" r="1.1" fill="currentColor"/><circle cx="14.5" cy="7.5" r="1.1" fill="currentColor"/><circle cx="17" cy="11" r="1.1" fill="currentColor"/></svg></button></div>' +
+      '<div class="head"><div><div class="small">' + esc(new Date().toLocaleDateString('en-US', { timeZone: c.tz, weekday: 'long', month: 'long', day: 'numeric' })) + '</div><h1 class="greet">' + esc(greeting(isAdmin() ? ((S.data.profiles.find((p) => p.role === 'april') || {}).display_name || 'there') : S.me.display_name)) + '</h1></div><button class="pill iconpill" data-act="themes" aria-expanded="' + S.showThemes + '" aria-label="Themes" title="Themes"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.8-.9 1.8-1.8 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-1 .8-1.8 1.8-1.8H17a4 4 0 0 0 4-4c0-4.4-4-8-9-8z"/><circle cx="7.5" cy="11.5" r="1.1" fill="currentColor"/><circle cx="10" cy="7.5" r="1.1" fill="currentColor"/><circle cx="14.5" cy="7.5" r="1.1" fill="currentColor"/><circle cx="17" cy="11" r="1.1" fill="currentColor"/></svg></button></div>' +
       (S.showThemes ? '<div class="card themes">' + THEMES.map((t, i) => '<button class="themebtn' + (S.theme === i ? ' on' : '') + '" data-act="theme" data-id="' + i + '" aria-pressed="' + (S.theme === i) + '"><span class="sw" style="background:linear-gradient(135deg,' + t.main + ' 50%,' + t.accent + ' 50%)"></span>' + t.name + '</button>').join('') + '</div>' : '') +
       (S.flash ? '<div class="flash" role="status">' + esc(S.flash) + '</div>' : '') + undoSave + saveCard() +
       (ev ? '<div class="hero"><div class="small strong">Left in Everyday ' + (ev.period === 'week' ? 'this week' : 'this month') + '</div><div class="huge' + (ev.left < 0 ? ' red' : '') + '">' + leftText(ev.left) + '</div><div class="small">' + P(ev.spent) + ' spent ' + (ev.period === 'week' ? 'this week' : 'this month') + '.' + esc(guide) + '</div></div>' : '') + stuffCard() +
-      '<h2>My binder</h2>' + c.envs.map(envRow).join('') + nextCard() + jar() +
+      '<h2>My binder</h2>' + c.envs.map(envRow).join('') + nextCard() + jar() + latestCard +
       '<div class="card"><h2>Where the money sits</h2>' + c.accounts.map((a) => '<div class="line"><span>' + esc(a.name) + '</span><b>' + P(a.balance) + '</b></div>').join('') + '<div class="small">Envelopes are labels on this money. Spending from an envelope also takes it out of the account you paid from.</div></div>' +
       (fromAdmin.length ? '<div class="card soft"><h2>From ' + esc(adminName()) + '</h2>' + fromAdmin.map((l) => '<div class="line"><span>' + esc(l.text) + '</span><span class="small nowrap">' + esc(when(l.at, c.tz)) + '</span></div>').join('') + '</div>' : '') +
       '</div>';
@@ -724,11 +736,15 @@
   // ---------- the dashboard ----------
   function fillNames() { const n = S.c.envs.filter((v) => v.period === 'month' && v.id !== 'bills').map((v) => v.name); return n.length > 1 ? n.slice(0, -1).join(', ') + ' and ' + n[n.length - 1] : (n[0] || 'The monthly envelopes'); }
   function sendParts() {
-    const v = num(S.send.amount) || 0; const sp = splitFor(v);
-    const plan = S.send.touched && num(S.send.plan) !== null ? Math.max(0, Math.min(v, num(S.send.plan))) : sp.plan;
-    return { amount: v, plan: r2(plan), savings: r2(v - plan) };
+    const v = num(S.send.amount) || 0;
+    const sp = splitFor(v, S.send.touched && num(S.send.plan) !== null ? Math.max(0, Math.min(v, num(S.send.plan))) : undefined);
+    return { amount: v, plan: sp.plan, savings: sp.savings, overflow: sp.overflow };
   }
-  function sendSavText() { const x = sendParts(); return x.amount > 0 ? (x.savings > 0 ? 'To her savings jar: ' + P(x.savings) : 'All of it goes to the plan.') : 'The rest goes to her savings jar.'; }
+  function sendSavText() {
+    const x = sendParts(); if (!(x.amount > 0)) return 'The rest goes to her savings jar.';
+    const bits = []; if (x.savings > 0) bits.push('To her savings jar: ' + P(x.savings)); if (x.overflow > 0) bits.push('To Overflow: ' + P(x.overflow) + (x.savings > 0 ? ', because that fills the jar' : ', because the jar is full'));
+    return bits.length ? bits.join('. ') : 'All of it goes to the plan.';
+  }
   function decided(title, sees, undo) { S.done.unshift({ title: title, sees: sees, undo: undo }); S.done = S.done.slice(0, 6); }
   const aprilName = () => (S.data.profiles.find((p) => p.role === 'april') || {}).display_name || 'April';
   const short = (n) => { const a = Math.abs(n); return (n < 0 ? '-' : '') + '₱' + (a >= 1000 ? (a / 1000).toFixed(a >= 100000 ? 0 : 1).replace(/\.0$/, '') + 'k' : Math.round(a)); };
@@ -737,13 +753,14 @@
   // One bar a month, one color, with an optional plan line. Values show on hover or focus, and in the table under it.
   function barChart(items, plan, name) {
     const max = Math.max.apply(null, items.map((x) => x.value).concat([plan || 0, 1])) * 1.12;
-    const peak = items.reduce((a, x) => (x.value > a.value ? x : a), items[0]);
+    const peak = items.reduce((a, x) => (x.value > a.value ? x : a), items[0]); const anyEv = items.some((x) => x.mark);
     const cols = items.map((x, i) => { const h = x.value / max * 100; const diff = plan ? r2(x.value - plan) : 0;
-      const tip = x.label + ': ' + P(x.value) + (plan && x.value ? (diff > 0 ? ', ' + P(diff) + ' over the plan' : ', ' + P(-diff) + ' under the plan') : '');
+      const tip = x.label + ': ' + P(x.value) + (plan && x.value ? (diff > 0 ? ', ' + P(diff) + ' over the plan' : ', ' + P(-diff) + ' under the plan') : '') + (x.event > 0 ? ', ' + P(x.event) + ' of it for events' : (x.mark ? ', a month with an event' : ''));
       return '<button type="button" class="col' + (i > items.length / 2 ? ' right' : '') + '" aria-label="' + esc(tip) + '"><span class="tip" style="bottom:calc(' + h.toFixed(1) + '% + 8px)">' + esc(tip) + '</span>' + (x === peak || i === items.length - 1 ? '<span class="val" style="bottom:calc(' + h.toFixed(1) + '% + 4px)">' + short(x.value) + '</span>' : '') + '<i style="height:' + h.toFixed(1) + '%"></i></button>'; }).join('');
     const line = plan ? '<div class="planline" style="bottom:' + (plan / max * 100).toFixed(1) + '%"><span>Plan ' + whole(plan) + '</span></div>' : '';
-    return '<div class="chart" role="group" aria-label="' + esc(name) + '">' + line + cols + '</div><div class="xlab" aria-hidden="true">' + items.map((x) => '<span>' + esc(x.label.slice(0, 3)) + '</span>').join('') + '</div>' +
-      '<details><summary>Show as a table</summary><div class="tablewrap"><table class="narrow"><thead><tr><th>Month</th><th class="r">Amount</th>' + (plan ? '<th class="r">Against the plan</th>' : '') + '</tr></thead><tbody>' + items.map((x) => '<tr><td>' + esc(x.label) + '</td><td class="r">' + P(x.value) + '</td>' + (plan ? '<td class="r">' + (x.value ? (x.value > plan ? P(x.value - plan) + ' over' : P(plan - x.value) + ' under') : '') + '</td>' : '') + '</tr>').join('') + '</tbody></table></div></details>';
+    return '<div class="chart" role="group" aria-label="' + esc(name) + '">' + line + cols + '</div><div class="xlab" aria-hidden="true">' + items.map((x) => '<span>' + esc(x.label.slice(0, 3)) + (x.mark ? '<i class="evdot"></i>' : '') + '</span>').join('') + '</div>' +
+      (anyEv ? '<div class="rsub evkey"><i class="evdot"></i>A gold dot marks a month with event money.</div>' : '') +
+      '<details><summary>Show as a table</summary><div class="tablewrap"><table class="narrow"><thead><tr><th>Month</th><th class="r">Amount</th>' + (plan ? '<th class="r">Against the plan</th>' : '') + (anyEv ? '<th class="r">For events</th>' : '') + '</tr></thead><tbody>' + items.map((x) => '<tr><td>' + esc(x.label) + '</td><td class="r">' + P(x.value) + '</td>' + (plan ? '<td class="r">' + (x.value ? (x.value > plan ? P(x.value - plan) + ' over' : P(plan - x.value) + ' under') : '') + '</td>' : '') + (anyEv ? '<td class="r">' + (x.event > 0 ? P(x.event) : (x.mark ? 'Yes' : '')) + '</td>' : '') + '</tr>').join('') + '</tbody></table></div></details>';
   }
 
   function dashScreen() {
@@ -772,12 +789,22 @@
     const weekly = Math.ceil(planM * 12 / 52 / 50) * 50; const onHand = r2(c.accounts.filter((a) => a.id === 'bank' || a.id === 'cash').reduce((s, a) => s + a.balance, 0)); const weeksHeld = planM ? onHand / (planM * 12 / 52) : 0;
     const sentEntries = r2(c.live.filter((e) => e.kind === 'send' && thisMonth(e.occurred_at)).reduce((s, e) => s + Number(e.amount), 0));
     const delivered = (S.data.sends || []).filter((s) => s.status === 'delivered');
+    // What each Remitly send was for. A label you set wins. Otherwise a send you logged here for the same amount within three days fills it in.
+    const sendEntries = c.live.filter((e) => e.kind === 'send'); const taken = {}; const purposeOf = {};
+    delivered.slice().sort((a, b) => String(a.sent_at).localeCompare(String(b.sent_at))).forEach((s) => {
+      if (s.purpose) { purposeOf[s.id] = { text: s.purpose, auto: false }; return; }
+      const m = sendEntries.find((e) => !taken[e.id] && Math.abs(Number(e.amount) - Number(s.php)) < 0.01 && Math.abs(new Date(e.occurred_at) - new Date(s.sent_at)) <= 3 * 86400000);
+      if (m) { taken[m.id] = true; purposeOf[s.id] = { text: m.event_id || /^For /.test(m.note || '') ? 'Event' : 'Weekly money', auto: true }; }
+    });
+    const bankAcct = c.accounts.find((a) => a.id === 'bank'); const binderStart = bankAcct ? new Date(bankAcct.opening_at).getTime() - 86400000 : 0;
+    const needPurpose = delivered.filter((s) => !purposeOf[s.id] && new Date(s.sent_at).getTime() >= binderStart);
     const ym = (k) => k.slice(1); const sentTable = r2(delivered.filter((s) => String(s.sent_at).slice(0, 7) === ym(mKey)).reduce((a, s) => a + Number(s.php), 0));
     const sentM = sentTable > 0 ? sentTable : sentEntries;
+    const spentAll = r2(c.live.filter((e) => e.kind === 'expense' && thisMonth(e.occurred_at)).reduce((s, e) => s + Number(e.amount), 0)); const beyond = r2(spentAll - sentM);
     const hero = '<section class="dhero"><div class="brand">' + esc(monthName(tz)) + ' against the plan</div><div class="heronum">' + P(spentM) + '<span> spent of ' + whole(planM) + ' planned</span></div>' +
       '<div class="herobar" role="img" aria-label="' + Math.round(planM ? spentM / planM * 100 : 0) + ' percent of the monthly plan spent"><div style="width:' + Math.min(100, planM ? spentM / planM * 100 : 0).toFixed(1) + '%"></div><span style="left:' + (t.d / days * 100).toFixed(1) + '%"></span></div>' +
       '<div class="rsub">Day ' + t.d + ' of ' + days + '. ' + (spentM <= pace ? P(pace - spentM) + ' under an even pace.' : P(spentM - pace) + ' ahead of an even pace.') + ' The marker is today. Bills land in lumps, so the pace is only a guide.</div>' +
-      '<div class="herostats"><div><span>Sent this month</span><b>' + P(sentM) + '</b></div>' + (c.spare < 0 ? '<div><span>Still needed for ' + esc(c.next.thisName) + '</span><b>' + P(-c.spare) + '</b></div>' : (c.next.ready ? '<div><span>' + esc(c.next.name) + '</span><b>Ready</b></div>' : '<div><span>Each week for ' + esc(c.next.name) + '</span><b>' + P(c.perSend) + '</b></div>')) + '<div><span>Ready to stuff now</span><b>' + P(c.pool) + '</b></div></div></section>';
+      '<div class="herostats"><div><span>Sent this month</span><b>' + P(sentM) + '</b></div>' + (c.spare < 0 ? '<div><span>Still needed for ' + esc(c.next.thisName) + '</span><b>' + P(-c.spare) + '</b></div>' : (c.next.ready ? '<div><span>' + esc(c.next.name) + '</span><b>Ready</b></div>' : '<div><span>Each week for ' + esc(c.next.name) + '</span><b>' + P(c.perSend) + '</b></div>')) + '<div><span>Ready to stuff now</span><b>' + P(c.pool) + '</b></div><div><span>' + (beyond > 0 ? 'Spent beyond what you sent' : 'Sent beyond what was spent') + '</span><b>' + P(Math.abs(beyond)) + '</b></div></div></section>';
 
     // needs attention
     const sav = c.accounts.find((a) => a.id === 'savings'); const goal = Number(S.data.settings.savings_goal) || 100000;
@@ -792,16 +819,30 @@
     if (savDelta < 0) att.push(['#B5471B', 'Savings is down ' + P(-savDelta) + ' this month.']);
     if (checkDays === null) att.push(['#6B7B83', 'No balance check has been done yet.']); else if (checkDays >= 8) att.push(['#6B7B83', 'The last balance check was ' + checkDays + ' days ago.']);
     if (c.spare < 0) att.push(['#6B7B83', P(-c.spare) + ' more is needed to finish ' + c.next.thisName + '\'s envelopes.']);
-    if (c.pendingTotal > 0) att.push(['#6B7B83', P(c.pendingTotal) + ' is waiting for ' + aprilName() + ' to move into savings.']);
+    const pendOver = r2(c.pendingTotal - c.pendingSav);
+    if (c.pendingTotal > 0) att.push(['#6B7B83', P(c.pendingTotal) + ' is waiting for ' + aprilName() + ' to move into ' + (pendOver > 0 ? (c.pendingSav > 0 ? 'savings and Overflow' : 'Overflow') : 'savings') + '.']);
+    if (needPurpose.length) att.push(['#D9A441', needPurpose.length + (needPurpose.length === 1 ? ' send needs' : ' sends need') + ' a purpose, ' + P(needPurpose.reduce((s, x) => s + Number(x.php), 0)) + ' to label.']);
     const attention = '<section class="dcard"><h2>Needs attention</h2>' + (att.length ? att.map((a) => '<div class="attn"><span class="dot" style="background:' + a[0] + '"></span><span>' + esc(a[1]) + '</span></div>').join('') : '<div class="rsub">Nothing needs attention right now.</div>') + '</section>';
 
     const total = r2(c.accounts.reduce((a, x) => a + x.balance, 0));
+    const dayOf = (d) => new Date(d).toLocaleDateString('en-US', { timeZone: tz, month: 'short', day: 'numeric' });
+    const countedLine = (a) => { const k = (S.data.checks || []).find((x) => x.counted && x.counted[a.id] !== undefined && x.counted[a.id] !== null);
+      if (!k) return 'Not counted yet. Starting balance from ' + dayOf(a.opening_at) + '.';
+      const d = r2(Number(k.counted[a.id]) - Number((k.expected || {})[a.id])); return 'Counted ' + dayOf(k.created_at) + (isNaN(d) || Math.abs(d) < 0.01 ? ', it matched.' : ', ' + gapText(d) + ' then.'); };
+    // next month's plan, one card an envelope
+    const billsSum = r2(c.bills.reduce((s, b) => s + Number(b.amount), 0)); const lastRate = delivered.slice().sort((a, b) => String(b.sent_at).localeCompare(String(a.sent_at))).find((s) => Number(s.usd) > 0 && Number(s.php) > 0);
+    const usdNeed = lastRate ? Math.round(c.next.need / (Number(lastRate.php) / Number(lastRate.usd))) : 0;
+    const planCards = envOpts.map((v) => '<div class="plancard"><img src="' + (ART[v.id] || ART.bills) + '" alt=""><div class="rkind">' + esc(v.name.toUpperCase()) + '</div><div class="rtitle">' + (v.id === 'bills' ? P(billsSum) : whole(v.monthPlan)) + '</div><div class="rsub">' + (v.id === 'bills' ? c.bills.length + (c.bills.length === 1 ? ' bill' : ' bills') + ' on the list.' : esc(v.hint || 'Each month') + '.' + (v.period === 'week' ? ' ' + whole(v.plan) + ' a week.' : '')) + '</div></div>').join('') +
+      (evEnv ? '<div class="plancard"><img src="' + ART.events + '" alt=""><div class="rkind">EVENTS</div><div class="rtitle">When you approve one</div><div class="rsub">Outside the monthly plan. Sent only for an event you approve.</div></div>' : '');
+    const nextPlan = c.next.need ? '<section class="dcard" id="sec-next"><h2>' + esc(c.next.name) + ' plan</h2><div class="rsub">' + P(c.next.need) + ' for the month' + (usdNeed ? ', about $' + usdNeed.toLocaleString('en-US') + ' at the rate on your last Remitly send' : '') + ', plus event money when you approve one.</div><div class="plancards">' + planCards + '</div><div class="rsub">' + (c.next.ready ? esc(c.next.name) + ' is ready. The money is set aside.' : P(c.next.have) + ' is set aside so far, ' + c.next.pct + '% ready. ' + P(c.perSend) + ' a week has it ready by ' + esc(c.next.name) + ' 1.') + ' To change an amount, use Change plan under Plan against actual.</div></section>' : '';
+    const navItems = [['sec-top', 'Overview'], ['sec-review', 'Review'], ['sec-send', 'Send money'], ['sec-next', c.next.name + ' plan'], ['sec-plan', 'Plan against actual'], ['sec-savings', 'Savings and balances'], ['sec-sends', 'Sends'], ['sec-history', 'Last year'], ['sec-activity', 'Activity']].filter((x) => x[0] !== 'sec-next' || nextPlan);
+    const nav = '<nav class="dnav" aria-label="Dashboard sections"><div class="dnavbrand"><b>April\'s Binder</b><span>FAMILY MONEY</span></div>' + navItems.map((x) => '<button data-act="jump" data-id="' + x[0] + '">' + esc(x[1]) + (x[0] === 'sec-review' && items.length ? '<span class="badge">' + items.length + '</span>' : '') + '</button>').join('') + '</nav>';
     const sp = splitFor(num(S.send.amount) || 0); const planShown = S.send.touched ? S.send.plan : (num(S.send.amount) ? String(sp.plan) : '');
-    const sendCard = '<section class="dcard"><h2>Send money</h2><div class="rsub">Log a send once Remitly shows it as delivered, so the app never counts money that has not arrived. It lands in GoTyme Checking.</div>' +
+    const sendCard = '<section class="dcard" id="sec-send"><h2>Send money</h2><div class="rsub">Log a send once Remitly shows it as delivered, so the app never counts money that has not arrived. It lands in GoTyme Checking.</div>' +
       '<div class="sendbox"><div>' + (c.next.ready ? '<div class="rkind">' + esc(c.next.name.toUpperCase()) + ' IS READY</div><div class="rtitle">Nothing more is needed for the plan</div>' : '<div class="rkind">EACH WEEK TO HAVE ' + esc(c.next.name.toUpperCase()) + ' READY</div><div class="rtitle">' + P(c.perSend) + '</div>') +
       '<div class="rsub">' + esc(c.next.name) + ' needs ' + P(c.next.need) + '. ' + P(c.next.have) + ' is set aside so far, ' + c.next.pct + '% ready. ' + (c.next.ready ? '' : c.sendsLeft + (c.sendsLeft === 1 ? ' weekly send is' : ' weekly sends are') + ' left in ' + esc(c.next.thisName) + ' if you send on this day each week.') + '</div>' +
       (c.spare < 0 ? '<div class="rsub">' + esc(c.next.thisName) + ' itself is still short by ' + P(-c.spare) + '. That is counted in the weekly figure.</div>' : '') +
-      (sav && sav.balance < goal ? '<div class="rsub">Savings is ' + P(goal - sav.balance) + ' short of the ' + whole(goal) + ' goal. Whatever you send above the weekly figure is marked for the savings jar.' + (c.pendingTotal > 0 ? ' ' + P(c.pendingTotal) + ' is waiting for ' + esc(aprilName()) + ' to move it.' : '') + '</div>' : '') + '</div>' +
+      (sav && sav.balance < goal ? '<div class="rsub">Savings is ' + P(goal - sav.balance) + ' short of the ' + whole(goal) + ' goal. Whatever you send above the weekly figure is marked for the savings jar. Once the jar is full, the rest is marked for Overflow.' + (c.pendingTotal > 0 ? ' ' + P(c.pendingTotal) + ' is waiting for ' + esc(aprilName()) + ' to move it.' : '') + '</div>' : (sav ? '<div class="rsub">The savings goal of ' + whole(goal) + ' is met. Whatever you send above the weekly figure is marked for Overflow.' + (c.pendingTotal > 0 ? ' ' + P(c.pendingTotal) + ' is waiting for ' + esc(aprilName()) + ' to move it.' : '') + '</div>' : '')) + '</div>' +
       '<div class="sendform"><label for="send-amt">Pesos delivered</label><input id="send-amt" type="number" inputmode="decimal" placeholder="0.00" value="' + esc(S.send.amount) + '" data-bind="send.amount"><label for="send-plan">Of that, for the plan</label><input id="send-plan" type="number" inputmode="decimal" placeholder="0.00" value="' + esc(planShown) + '" data-bind="send.plan"><div class="rsub" id="send-sav">' + sendSavText() + '</div><label class="sr" for="send-for">What it is for</label><select id="send-for" data-bind="send.purpose"><option value="">Weekly money</option>' + c.events.filter((e) => e.status === 'approved').map((e) => '<option value="' + e.id + '"' + (S.send.purpose === e.id ? ' selected' : '') + '>Event: ' + esc(e.name) + ', ' + P(e.approved) + '</option>').join('') + '</select><button class="dbtn primary" data-act="log-send"' + (S.busy ? ' disabled' : '') + '>Log this send</button></div></div>' +
       (S.send.err ? '<div class="err" role="alert">' + esc(S.send.err) + '</div>' : '') +
       '<div class="line top"><span class="rsub">' + (S.confirmReset ? 'This clears every stuffing record so the money can be stuffed again. Spending stays. Are you sure?' : 'Your tools. Reset stuffing lets the money be stuffed again.') + '</span><span class="dacts">' + (S.confirmReset ? '<button class="dbtn primary" data-act="reset-stuff"' + (S.busy ? ' disabled' : '') + '>Yes, reset stuffing</button><button class="dbtn" data-act="reset-cancel">Cancel</button>' : '<button class="dbtn" data-act="reset-ask">Reset stuffing</button>') + '<button class="dbtn" data-act="undo-send"' + (S.busy ? ' disabled' : '') + '>Undo last send</button></span></div></section>';
@@ -821,37 +862,47 @@
     const byT = {}, byE = {};
     delivered.forEach((s) => { const k = String(s.sent_at).slice(0, 7); byT[k] = (byT[k] || 0) + Number(s.php); });
     c.live.filter((e) => e.kind === 'send').forEach((e) => { const k = ym(periodKey(e.occurred_at, 'month', tz)); byE[k] = (byE[k] || 0) + Number(e.amount); });
-    const sendItems = keys.map((k) => ({ label: monLabel(k), value: r2(byT[k] > 0 ? byT[k] : (byE[k] || 0)) }));
-    const past = sendItems.slice(0, 11); const overN = past.filter((x) => x.value > planM).length; const withData = past.filter((x) => x.value > 0).length;
-    const rows = delivered.slice().concat((S.data.sends || []).filter((s) => s.status !== 'delivered')).sort((a, b) => String(b.sent_at).localeCompare(String(a.sent_at))).slice(0, 8);
-    const sendsCard = '<section class="dcard"><div class="line"><h2>Sends by month</h2><label class="dbtn filebtn">Import a Remitly file<input type="file" accept=".csv,text/csv" data-file="remitly" class="sr"></label></div>' +
+    const evT = {}, evE = {}, evMark = {};
+    delivered.forEach((s) => { if (purposeOf[s.id] && purposeOf[s.id].text === 'Event') { const k = String(s.sent_at).slice(0, 7); evT[k] = (evT[k] || 0) + Number(s.php); } });
+    sendEntries.forEach((e) => { if (e.event_id || /^For /.test(e.note || '')) { const k = ym(periodKey(e.occurred_at, 'month', tz)); evE[k] = (evE[k] || 0) + Number(e.amount); } });
+    c.events.filter((e) => ['funded', 'stuffed', 'closed'].indexOf(e.status) >= 0).forEach((e) => { evMark[ym(periodKey(e.created_at, 'month', tz))] = true; });
+    const sendItems = keys.map((k) => { const fromT = byT[k] > 0; const ev = r2(fromT ? (evT[k] || 0) : (evE[k] || 0)); return { label: monLabel(k), value: r2(fromT ? byT[k] : (byE[k] || 0)), event: ev, mark: ev > 0 || !!evMark[k] }; });
+    const past = sendItems.slice(0, 11); const overN = past.filter((x) => x.value - x.event > planM).length; const withData = past.filter((x) => x.value > 0).length; const anyEvent = past.some((x) => x.event > 0);
+    const allRows = delivered.slice().concat((S.data.sends || []).filter((s) => s.status !== 'delivered')).sort((a, b) => String(b.sent_at).localeCompare(String(a.sent_at)));
+    const rows = allRows.slice(0, S.sendRows || 8);
+    const PURPOSES = ['Weekly money', 'Savings', 'Event', 'Other'];
+    const purposeCell = (s) => { if (s.status !== 'delivered') return ''; const cur = purposeOf[s.id]; const val = cur ? cur.text : ''; const old = new Date(s.sent_at).getTime() < binderStart;
+      return '<label class="sr" for="sp-' + s.id + '">What the ' + esc(String(s.sent_at).slice(0, 10)) + ' send of ' + P(s.php) + ' was for</label><select id="sp-' + s.id + '" class="' + (val ? '' : (old ? 'unset' : 'unset need')) + '" data-change="send-purpose" data-id="' + s.id + '"><option value="">' + (old ? 'No label' : 'Needs a purpose') + '</option>' + PURPOSES.concat(val && PURPOSES.indexOf(val) < 0 ? [val] : []).map((o) => '<option' + (o === val ? ' selected' : '') + '>' + esc(o) + '</option>').join('') + '</select>' + (cur && cur.auto ? '<div class="rsub">Matched to a send you logged here</div>' : ''); };
+    const sendsCard = '<section class="dcard" id="sec-sends"><div class="line"><h2>Sends by month</h2><label class="dbtn filebtn">Import a Remitly file<input type="file" accept=".csv,text/csv" data-file="remitly" class="sr"></label></div>' +
       (S.imp ? '<div class="okline" role="status">' + esc(S.imp) + '</div>' : '') +
-      '<div class="rsub">Pesos delivered each month. ' + (withData ? overN + ' of the last ' + withData + ' full months with sends were above the plan line.' : 'No sends are on file yet.') + ' Months come from the Remitly file where there is one, and from sends logged here where there is not.</div>' +
+      '<div class="rsub">Pesos delivered each month. ' + (withData ? overN + ' of the last ' + withData + ' full months with sends were above the plan line' + (anyEvent ? ' once event money is taken out.' : '.') : 'No sends are on file yet.') + ' Months come from the Remitly file where there is one, and from sends logged here where there is not.</div>' +
       barChart(sendItems, planM, 'Pesos sent each month for the last twelve months') +
-      (rows.length ? '<h3>Latest from Remitly</h3><div class="tablewrap"><table class="narrow"><thead><tr><th>Date</th><th>To</th><th class="r">Sent</th><th class="r">Received</th><th>Status</th></tr></thead><tbody>' + rows.map((s) => '<tr><td>' + esc(String(s.sent_at).slice(0, 10)) + '</td><td>' + esc((s.raw && s.raw.Recipient) || '') + '</td><td class="r">' + (s.usd === null || s.usd === undefined ? '' : '$' + Number(s.usd).toFixed(2)) + '</td><td class="r">' + P(s.php) + '</td><td>' + esc(s.status) + '</td></tr>').join('') + '</tbody></table></div>' : '') + '</section>';
+      (rows.length ? '<div class="line"><h3>Latest from Remitly</h3>' + (needPurpose.length ? '<b class="amber">' + needPurpose.length + (needPurpose.length === 1 ? ' send needs a purpose' : ' sends need a purpose') + '</b>' : '') + '</div><div class="tablewrap"><table class="narrow sends"><thead><tr><th>Date</th><th class="hidesm">To</th><th class="r">Sent</th><th class="r">Received</th><th class="hidesm">Status</th><th>Purpose</th></tr></thead><tbody>' + rows.map((s) => '<tr><td class="nowrap"><span class="hidesm">' + esc(String(s.sent_at).slice(0, 5)) + '</span>' + esc(String(s.sent_at).slice(5, 10)) + '</td><td class="hidesm">' + esc((s.raw && s.raw.Recipient) || '') + '</td><td class="r">' + (s.usd === null || s.usd === undefined ? '' : '$' + Number(s.usd).toFixed(2)) + '</td><td class="r">' + P(s.php) + '</td><td class="hidesm">' + esc(s.status) + '</td><td>' + (purposeCell(s) || '<span class="rsub showsm">' + esc(s.status) + '</span>') + '</td></tr>').join('') + '</tbody></table></div>' +
+        '<div class="line"><span class="rsub">A purpose is your own label. Sends marked Event are taken out when a month is compared with the plan. Sends from before the binder started are not counted as needing one.</span>' + (allRows.length > rows.length ? '<button class="dbtn" data-act="more-sends">Show more</button>' : '') + '</div>' : '') + '</section>';
 
     // the sheet history
     const SPEND = ['Needs', 'Wants', 'Extra', 'Planned']; const hist = (S.data.history || []).filter((h) => SPEND.indexOf(h.category) >= 0);
-    let histCard = '<section class="dcard"><h2>Last year, from the sheet</h2><div class="rsub">The history is not loaded yet. Run the history file once in the database and it will show here.</div></section>';
+    let histCard = '<section class="dcard" id="sec-history"><h2>Last year, from the sheet</h2><div class="rsub">The history is not loaded yet. Run the history file once in the database and it will show here.</div></section>';
     if (hist.length) {
       const hm = {}, hc = {}; hist.forEach((h) => { const k = String(h.month).slice(0, 7); hm[k] = (hm[k] || 0) + Number(h.amount); hc[h.category] = (hc[h.category] || 0) + Number(h.amount); });
       const hk = Object.keys(hm).sort(); const n = hk.length; const all = r2(hk.reduce((s, k) => s + hm[k], 0));
+      const both = hk.filter((k) => byT[k] > 0); const sentB = r2(both.reduce((s, k) => s + byT[k], 0)); const spentB = r2(both.reduce((s, k) => s + hm[k], 0));
       const fam = c.envs.find((v) => v.id === 'family'); const capNow = (fam ? fam.plan : 0) + (extras ? extras.plan : 0); const loose = r2(((hc.Wants || 0) + (hc.Extra || 0)) / n);
-      histCard = '<section class="dcard"><h2>Last year, from the sheet</h2><div class="rsub">Every expense line in the sheet, ' + esc(monLabel(hk[0])) + ' to ' + esc(monLabel(hk[n - 1])) + '. ' + P(all) + ' in all, about ' + whole(all / n) + ' a month against a plan of ' + whole(planM) + ' now.</div>' +
+      histCard = '<section class="dcard" id="sec-history"><h2>Last year, from the sheet</h2><div class="rsub">Every expense line in the sheet, ' + esc(monLabel(hk[0])) + ' to ' + esc(monLabel(hk[n - 1])) + '. ' + P(all) + ' in all, about ' + whole(all / n) + ' a month against a plan of ' + whole(planM) + ' now.' + (both.length ? ' Over the ' + (both.length === n ? 'same months' : both.length + ' of those months that have sends on file') + ', Remitly shows ' + P(sentB) + ' sent against ' + P(spentB) + ' spent, so spending was ' + P(Math.abs(spentB - sentB)) + (spentB > sentB ? ' beyond what you sent.' : ' less than what you sent.') : '') + '</div>' +
         barChart(hk.map((k) => ({ label: monLabel(k), value: r2(hm[k]) })), planM, 'Spending each month from the sheet') +
         '<div class="dgrid flat"><div><h3>By the sheet\'s own labels, a month</h3>' + SPEND.filter((k) => hc[k]).map((k) => '<div class="line"><span>' + k + '</span><b>' + whole(hc[k] / n) + '</b></div>').join('') + '</div>' +
         '<div><h3>How the cap was set</h3><div class="rsub">Lines marked Wants and Extra came to about ' + whole(loose) + ' a month. The plan now gives Family and Extras ' + whole(capNow) + ' a month together' + (loose > capNow ? ', which is ' + whole(loose - capNow) + ' a month less.' : '.') + ' Event money sits outside that and only moves when you approve an event.</div></div></div></section>';
     }
 
     const recent = c.live.slice(0, 25).map((e) => '<tr><td>' + esc(when(e.occurred_at, tz)) + '</td><td>' + esc(e.kind === 'env_move' ? envName(e.from_envelope) + ' to ' + envName(e.to_envelope) : (e.kind === 'stuff' ? 'Stuffed ' + envName(e.envelope) : (e.kind === 'send' ? 'Send logged' : (e.kind === 'transfer' ? 'Transfer, ' + acctName(e.from_account) + ' to ' + acctName(e.to_account) : (e.note || 'No note'))))) + (e.edit_note ? '<div class="rsub">' + esc(e.edit_note) + '</div>' : '') + '</td><td class="r">' + P(e.amount) + '</td><td>' + (e.kind === 'expense' ? '<label class="sr" for="mv-' + e.id + '">Envelope</label><select id="mv-' + e.id + '" data-change="move-entry" data-id="' + e.id + '">' + c.envs.filter((v) => v.period !== 'event' || e.envelope === v.id).map((v) => '<option value="' + v.id + '"' + (e.envelope === v.id ? ' selected' : '') + '>' + esc(v.name) + '</option>').join('') + '</select>' : (e.kind === 'env_move' ? 'Move' : '')) + '</td><td>' + esc(acctName(e.account || e.to_account)) + '</td></tr>').join('');
-    return '<div class="dwrap"><header class="dhead"><div><div class="brand">April\'s Binder</div><h1>' + esc(S.me.display_name) + '\'s dashboard</h1><div class="rsub">' + esc(now.toLocaleDateString('en-US', { timeZone: tz, weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })) + ', ' + esc(aprilName()) + '\'s date</div></div><div class="dacts">' + (S.api.demo ? '' : '<a class="dbtn alink" href="?practice">Practice mode</a>') + '<button class="dbtn" data-act="view" data-id="april">See the binder view</button><button class="dbtn" data-act="reload">Refresh</button><button class="dbtn" data-act="signout">Sign out</button></div></header>' +
+    return '<div class="dshell">' + nav + '<div class="dwrap"><header class="dhead" id="sec-top"><div><div class="brand">April\'s Binder</div><h1>' + esc(S.me.display_name) + '\'s dashboard</h1><div class="rsub">' + esc(now.toLocaleDateString('en-US', { timeZone: tz, weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })) + ', ' + esc(aprilName()) + '\'s date</div></div><div class="dacts">' + (S.api.demo ? '' : '<a class="dbtn alink" href="?practice">Practice mode</a>') + '<button class="dbtn" data-act="view" data-id="april">See the binder view</button><button class="dbtn" data-act="reload">Refresh</button><button class="dbtn" data-act="signout">Sign out</button></div></header>' +
       hero + attention +
-      '<section class="dcard"><div class="line"><h2>Review</h2><b class="amber">' + (items.length ? items.length + (items.length === 1 ? ' item open' : ' items open') : 'All clear') + '</b></div>' + (items.length ? '<div class="rgrid">' + items.join('') + '</div>' : '<div class="rsub">Nothing needs you right now.</div>') + doneBlock + '</section>' +
-      sendCard + '<div class="dgrid"><section class="dcard"><h2>Plan against actual</h2>' + fillSwitch + lanes + (act && evEnv ? '<div class="lane"><div class="line"><b>Event: ' + esc(act.name) + '</b><span>' + esc(act.status) + '</span></div><div class="rsub">' + (act.status === 'stuffed' ? leftText(evEnv.left) + ' of ' + P(act.approved) : 'Asked ' + P(act.asked)) + '</div>' + (act.status === 'stuffed' ? '<div class="ropts"><button class="dbtn" data-act="ev-close" data-id="' + act.id + '">Close this event</button></div>' : '') + '</div>' : '') + '</section>' +
-      '<div class="dstack">' + savings + '<section class="dcard"><h2>Account balances</h2>' + c.accounts.map((a) => '<div class="line"><span>' + esc(a.name) + '</span><b>' + P(a.balance) + '</b></div>').join('') + '<div class="line top"><b>Total</b><b>' + P(total) + '</b></div><div class="rsub">Starting balances plus every entry since. Nothing here is typed over.</div></section></div></div>' +
+      '<section class="dcard" id="sec-review"><div class="line"><h2>Review</h2><b class="amber">' + (items.length ? items.length + (items.length === 1 ? ' item open' : ' items open') : 'All clear') + '</b></div>' + (items.length ? '<div class="rgrid">' + items.join('') + '</div>' : '<div class="rsub">Nothing needs you right now.</div>') + doneBlock + '</section>' +
+      sendCard + nextPlan + '<div class="dgrid"><section class="dcard" id="sec-plan"><h2>Plan against actual</h2>' + fillSwitch + lanes + (act && evEnv ? '<div class="lane"><div class="line"><b>Event: ' + esc(act.name) + '</b><span>' + esc(act.status) + '</span></div><div class="rsub">' + (act.status === 'stuffed' ? leftText(evEnv.left) + ' of ' + P(act.approved) : 'Asked ' + P(act.asked)) + '</div>' + (act.status === 'stuffed' ? '<div class="ropts"><button class="dbtn" data-act="ev-close" data-id="' + act.id + '">Close this event</button></div>' : '') + '</div>' : '') + '</section>' +
+      '<div class="dstack" id="sec-savings">' + savings + '<section class="dcard"><h2>Account balances</h2>' + c.accounts.map((a) => '<div class="line"><span class="balname">' + esc(a.name) + '<span class="rsub blk">' + esc(countedLine(a)) + '</span></span><b>' + P(a.balance) + '</b></div>').join('') + '<div class="line top"><b>Total</b><b>' + P(total) + '</b></div><div class="rsub">Starting balances plus every entry since. Nothing here is typed over. A date appears when ' + esc(aprilName()) + ' counts that account in her balance check.</div></section></div></div>' +
       sendsCard + histCard +
-      '<section class="dcard"><h2>Recent activity</h2>' + (recent ? '<div class="tablewrap"><table><thead><tr><th>When</th><th>What</th><th class="r">Amount</th><th>Envelope</th><th>Account</th></tr></thead><tbody>' + recent + '</tbody></table></div><div class="rsub">Changing an envelope here moves the expense and tells ' + esc(aprilName()) + ' you moved it.</div>' : '<div class="rsub">No entries yet.</div>') + '</section>' +
-      '<section class="dcard"><h2>Change log, visible to ' + esc(aprilName()) + '</h2>' + (S.data.log.length ? S.data.log.slice(0, 15).map((l) => '<div class="line"><span>' + esc(l.text) + '</span><span class="rsub nowrap">' + esc(when(l.at, tz)) + '</span></div>').join('') : '<div class="rsub">Nothing yet.</div>') + '</section></div>';
+      '<section class="dcard" id="sec-activity"><h2>Recent activity</h2>' + (recent ? '<div class="tablewrap"><table><thead><tr><th>When</th><th>What</th><th class="r">Amount</th><th>Envelope</th><th>Account</th></tr></thead><tbody>' + recent + '</tbody></table></div><div class="rsub">Changing an envelope here moves the expense and tells ' + esc(aprilName()) + ' you moved it.</div>' : '<div class="rsub">No entries yet.</div>') + '</section>' +
+      '<section class="dcard"><h2>Change log, visible to ' + esc(aprilName()) + '</h2>' + (S.data.log.length ? S.data.log.slice(0, 15).map((l) => '<div class="line"><span>' + esc(l.text) + '</span><span class="rsub nowrap">' + esc(when(l.at, tz)) + '</span></div>').join('') : '<div class="rsub">Nothing yet.</div>') + '</section></div></div>';
   }
 
   // ---------- drawing ----------
@@ -1012,20 +1063,22 @@
       run(async () => {
         const ev = S.c.events.find((e) => e.id === S.send.purpose && e.status === 'approved');
         const parts = sendParts(); const target = S.c.spare < 0 ? 'your envelopes' : S.c.next.name;
-        await S.api.addEntry({ kind: 'send', amount: r2(v), to_account: 'bank', note: ev ? 'For ' + ev.name : 'Sent by ' + S.me.display_name, event_id: ev && !S.api.demo ? ev.id : undefined, meta: ev ? {} : { plan: parts.plan, savings: parts.savings, target: target } });
+        await S.api.addEntry({ kind: 'send', amount: r2(v), to_account: 'bank', note: ev ? 'For ' + ev.name : 'Sent by ' + S.me.display_name, event_id: ev && !S.api.demo ? ev.id : undefined, meta: ev ? {} : { plan: parts.plan, savings: parts.savings, overflow: parts.overflow, target: target } });
         if (ev) { await S.api.updateEvent(ev.id, { status: 'funded' }); await S.api.addLog({ text: 'The money for ' + ev.name + ' has arrived.' }); }
-        else await S.api.addLog({ text: P(v) + ' arrived. ' + (parts.savings > 0 ? (parts.plan > 0 ? P(parts.plan) + ' is set aside for ' + target + ' and ' : '') + P(parts.savings) + ' is for your savings jar.' : 'All of it is set aside for ' + target + '.') });
+        else { const bits = []; if (parts.plan > 0) bits.push(P(parts.plan) + ' is set aside for ' + target); if (parts.savings > 0) bits.push(P(parts.savings) + ' is for your savings jar'); if (parts.overflow > 0) bits.push(P(parts.overflow) + ' is for Overflow');
+          await S.api.addLog({ text: P(v) + ' arrived. ' + (parts.savings > 0 || parts.overflow > 0 ? (bits.length > 1 ? bits.slice(0, -1).join(', ') + ' and ' + bits[bits.length - 1] : bits[0]) + '.' : 'All of it is set aside for ' + target + '.') }); }
         await refresh(); S.send = { amount: '', plan: '', touched: false, purpose: '', err: '' };
       });
     },
     'save-later'() { S.saveLater = !S.saveLater; render(); },
     'save-moved'(el) {
-      const p = S.c.pendingSaves.find((x) => x.id === el.dataset.id); if (!p) { render(); return; }
+      const dest = el.dataset.dest === 'overflow' ? 'overflow' : 'savings'; const same = (x) => x.id === el.dataset.id && x.dest === dest;
+      const p = S.c.pendingSaves.find(same); if (!p) { render(); return; }
       run(async () => {
-        await refresh(); const still = S.c.pendingSaves.find((x) => x.id === p.id); if (!still) return;      // already recorded on another device
-        const en = await S.api.addEntry({ id: uuid(), kind: 'transfer', amount: still.amount, from_account: 'bank', to_account: 'savings', note: 'To the savings jar', meta: { send_id: p.id } });
-        flip(4); await refresh(); S.lastSave = en.id; S.saveLater = false; S.flash = P(still.amount) + ' is in your savings jar.';
-        setTimeout(() => { const j = document.querySelector('.jar'); if (j && j.scrollIntoView) j.scrollIntoView({ block: 'center', behavior: 'smooth' }); }, 80);
+        await refresh(); const still = S.c.pendingSaves.find(same); if (!still) return;      // already recorded on another device
+        const en = await S.api.addEntry({ id: uuid(), kind: 'transfer', amount: still.amount, from_account: 'bank', to_account: dest, note: dest === 'overflow' ? 'To Overflow' : 'To the savings jar', meta: { send_id: p.id } });
+        flip(4); await refresh(); S.lastSave = en.id; S.lastOver = dest === 'overflow'; S.saveLater = false; S.flash = P(still.amount) + (dest === 'overflow' ? ' is in Overflow.' : ' is in your savings jar.');
+        if (dest === 'savings') setTimeout(() => { const j = document.querySelector('.jar'); if (j && j.scrollIntoView) j.scrollIntoView({ block: 'center', behavior: 'smooth' }); }, 80);
       });
     },
     'reset-ask'() { S.confirmReset = true; render(); },
@@ -1043,6 +1096,8 @@
     'more-accts'() { S.add.more = true; render(); },
     'move-to'(el) { S.move.to = el.dataset.id; S.move.err = ''; render(); },
     reload() { run(async () => { await refresh(); }); },
+    jump(el) { const s = document.getElementById(el.dataset.id); if (s && s.scrollIntoView) s.scrollIntoView({ behavior: 'smooth', block: 'start' }); },
+    'more-sends'() { S.sendRows = (S.sendRows || 8) + 20; render(); },
     signout() { run(async () => { try { await S.api.signOut(); } catch (e) { if (!isNet(e)) throw e; } try { window.localStorage.removeItem('binder-data-' + S.user.id); window.localStorage.removeItem('binder-last-user'); } catch (e) {} S.offline = false; S.user = null; S.me = null; S.data = null; S.screen = 'login'; S.view = null; }); },
     'save-expense'() {
       const a = S.add; const v = num(a.amount);
@@ -1145,6 +1200,7 @@
       const el = ev.target; if (!el.dataset) return;
       if (el.dataset.bind === 'send.purpose') { S.send.purpose = el.value; return; }
       if (el.dataset.file === 'remitly') { const f = el.files && el.files[0]; if (f) importRemitly(f); return; }
+      if (el.dataset.change === 'send-purpose') { const sid = el.dataset.id; const val = el.value; run(async () => { await S.api.updateSend(sid, { purpose: val }); await refresh(); }); return; }
       if (el.dataset.change !== 'move-entry') return;
       const e = S.data.entries.find((x) => x.id === el.dataset.id); const env = el.value; if (!e || e.envelope === env) return;
       run(async () => {

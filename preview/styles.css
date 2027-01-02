@@ -219,3 +219,33 @@ button.card.jarbtn{width:100%;text-align:left;border:0;color:#16264A;font:inheri
 .jarbtn .jarcard{display:flex;align-items:center;gap:16px}.jarbtn .jartext{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}.jarbtn .script,.jarbtn .big,.jarbtn .small{display:block}
 .bigjar{align-self:center;filter:drop-shadow(0 10px 14px rgba(22,38,74,.16))}.bigjar .jar{width:224px;height:280px}
 .charmpic{flex:none;width:44px;height:44px;object-fit:contain}.charmpic.locked{filter:grayscale(1);opacity:.35}
+.card.latest .line{align-items:center;padding-top:6px}.card.latest h2{margin:0}
+.dnav{position:sticky;top:0;z-index:6;display:flex;gap:6px;overflow-x:auto;padding:8px 12px;background:#0E2A3A;scrollbar-width:none}
+.dnav::-webkit-scrollbar{display:none}
+.dnav button{flex:none;min-height:44px;padding:0 14px;border-radius:22px;border:0;background:rgba(255,255,255,.10);color:#FFF;font-size:13px;font-weight:700;white-space:nowrap;display:inline-flex;align-items:center;gap:8px;cursor:pointer}
+.dnav button:hover,.dnav button:focus-visible{background:rgba(255,255,255,.20)}
+.dnav .badge{min-width:20px;height:20px;padding:0 6px;border-radius:10px;background:#E3C27E;color:#0E2A3A;font-size:12px;font-weight:800;display:inline-flex;align-items:center;justify-content:center}
+.dnavbrand{display:none}
+.dcard,.dhead,.dstack{scroll-margin-top:72px}
+@media (min-width:1240px){
+  .dshell{display:grid;grid-template-columns:228px minmax(0,1fr);align-items:start}
+  .dnav{flex-direction:column;gap:4px;height:100vh;box-sizing:border-box;padding:30px 16px;overflow-y:auto;background:linear-gradient(180deg,#0B4A3E 0%,#0E2A3A 55%,#0E1F33 100%)}
+  .dnav button{justify-content:space-between;width:100%;border-radius:12px;background:transparent;font-size:15px;font-weight:600;color:#DCE7E2;min-height:46px;text-align:left}
+  .dnav button:hover,.dnav button:focus-visible{background:rgba(255,255,255,.12);color:#FFF}
+  .dnavbrand{display:flex;flex-direction:column;gap:2px;padding:0 14px 22px;color:#FFF}
+  .dnavbrand b{font-family:Fraunces,Georgia,serif;font-size:24px;font-weight:600}.dnavbrand span{font-size:11px;font-weight:800;letter-spacing:.22em;color:#E3C27E}
+  .dcard,.dhead,.dstack{scroll-margin-top:20px}
+}
+.plancards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.plancard{display:flex;flex-direction:column;gap:3px;padding:14px;border-radius:16px;border:1px solid #E4E7DF;background:#FAFBF8;min-width:0}
+.plancard img{width:72px;height:56px;object-fit:contain;object-position:left center;margin-bottom:4px}
+.rsub.blk{display:block;font-weight:400}
+.evdot{display:inline-block;flex:none;width:7px;height:7px;border-radius:50%;background:#A9770F}
+.xlab span .evdot{display:block;margin:2px auto 0}
+.evkey{display:flex;align-items:center;gap:8px}
+table.sends select{min-height:44px;max-width:100%;border:1px solid #C9D0C6;border-radius:10px;padding:0 8px;font-size:14px;background:#FFF;color:#0F1E2C}
+table.sends select.unset{color:#55636B}
+table.sends select.need{border-color:#9A4A14;background:#FFF6E6;color:#5C3A12;font-weight:700}
+.showsm{display:none}
+@media (max-width:640px){.hidesm{display:none}.showsm{display:inline}table.sends select{width:124px;padding:0 4px;font-size:13px}}
+.balname{flex:1;min-width:0}
