@@ -4,8 +4,8 @@
   'use strict';
 
   // ---------- small helpers ----------
-  const P = (n) => '₱' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const whole = (n) => '₱' + Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 0 });
+  const P = (n) => (Number(n) < 0 ? '-' : '') + '₱' + Math.abs(Number(n || 0)).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const whole = (n) => (Number(n) < 0 ? '-' : '') + '₱' + Math.abs(Number(n || 0)).toLocaleString('en-US', { maximumFractionDigits: 0 });
   const r2 = (n) => Math.round(n * 100) / 100;
   const num = (v) => { const n = parseFloat(v); return isNaN(n) ? null : n; };
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1158,6 +1158,7 @@
     'chk-run'() {
       const k = S.chk; const rows = S.c.accounts.filter((a) => num(k.vals[a.id]) !== null);
       if (!rows.length) { S.error = 'Type at least one balance first.'; render(); return; }
+      if (rows.some((a) => num(k.vals[a.id]) < 0)) { S.error = 'A balance cannot be less than zero. Check the numbers you typed.'; render(); return; }
       run(async () => {
         const counted = {}, expected = {}; rows.forEach((a) => { counted[a.id] = num(k.vals[a.id]); expected[a.id] = a.balance; });
         await S.api.addCheck({ counted: counted, expected: expected });
@@ -1267,7 +1268,7 @@
           try { window.localStorage.removeItem('binder-cheer'); } catch (e) {}
           S.scenNote = 'Set up. Last month ended with ' + P(S.c.leftoverTotal) + ' left over. Click See the binder view to see her cards.';
         }
-        if (id === 'over') { await add({ kind: 'expense', amount: 2000, envelope: 'everyday', account: 'cash', note: 'Practice overspend', occurred_at: lastMonth }); await refresh(); S.scenNote = 'Set up. Everyday ended last month ' + P(2000) + ' over. Look under Your attention, then at her Everyday envelope in the binder view.'; }
+        if (id === 'over') { await add({ kind: 'money_in', amount: 2000, to_account: 'cash', note: 'Practice money', occurred_at: lastMonth }); await add({ kind: 'expense', amount: 2000, envelope: 'everyday', account: 'cash', note: 'Practice overspend', occurred_at: lastMonth }); await refresh(); S.scenNote = 'Set up. Everyday ended last month ' + P(2000) + ' over. Look under Your attention, then at her Everyday envelope in the binder view.'; }
         if (id === 'send' || id === 'full') {
           if (id === 'full') { const sav = S.c.accounts.find((a) => a.id === 'savings'); const goal = Number(S.data.settings.savings_goal) || 100000; if (sav && sav.balance < goal) { await add({ kind: 'money_in', amount: r2(goal - sav.balance), to_account: 'savings', note: 'Practice savings' }); await refresh(); } }
           const amt = Math.max(15000, S.c.perSend + 5000); const sp = splitFor(amt); const target = S.c.spare < 0 ? 'your envelopes' : S.c.next.name;
@@ -1282,6 +1283,7 @@
     'save-expense'() {
       const a = S.add; const v = num(a.amount);
       if (v === null || v <= 0) { a.err = 'Type an amount first.'; render(); return; }
+      if (v > 1000000) { a.err = 'That amount looks too big. Check the number you typed.'; render(); return; }
       a.err = '';
       const acct = S.c.accounts.find((x) => x.id === a.account); const key = a.account + '|' + r2(v);
       if (acct && r2(acct.balance - v) < 0 && a.okShort !== key) {
@@ -1306,7 +1308,7 @@
     'bill-cancel'() { S.billEdit = null; render(); },
     'bill-save'() {
       const ed = S.billEdit; const b = ed && S.c.bills.find((x) => x.id === ed.id); if (!b) return; const v = num(ed.amount);
-      if (v === null || v <= 0) { ed.err = 'Type what you paid.'; render(); return; }
+      if (v === null || v <= 0 || v > 1000000) { ed.err = v > 1000000 ? 'That amount looks too big. Check the number you typed.' : 'Type what you paid.'; render(); return; }
       if (b.paidEntry) { S.billEdit = null; render(); return; }          // already paid: never a second entry
       run(async () => { await S.api.addEntry({ kind: 'expense', amount: r2(v), note: b.name, envelope: 'bills', account: ed.account, bill_id: b.id }); S.billEdit = null; await refresh(); });
     },
