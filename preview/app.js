@@ -493,7 +493,7 @@
   function jarArt(pct) {
     const order = [1000, 500, 1000, 200, 100, 1000, 500, 50, 1000, 200];
     const notes = order.map((d, i) => { const lift = (9 - i) / 9; return '<img alt="" src="art/note-' + d + '.webp" style="left:' + (15 + ((i * 29) % 3) * 10 + ((i * 7) % 3)) + '%;top:' + (76 - lift * Math.max(0, pct * 61 - 15)) + '%;transform:rotate(' + ((((i * 47) % 9) - 4) * 5) + 'deg)">'; }).join('');
-    return '<div class="jar' + (S.lastSave ? ' fill' : '') + '" aria-hidden="true"><img src="art/jar-back.webp" alt=""><div class="jarcash">' + (pct > 0.02 ? notes : '') + '</div><img src="art/jar-front.webp" alt=""></div>';
+    return '<div class="jar' + (S.lastSave ? ' fill' : '') + '" aria-hidden="true"><img src="art/jar-back.webp" alt=""><div class="jarcash" style="-webkit-mask-image:url(art/jar-cash-mask.webp);mask-image:url(art/jar-cash-mask.webp)">' + (pct > 0.02 ? notes : '') + '</div><img src="art/jar-front.webp" alt=""></div>';
   }
 
   function jar() {
