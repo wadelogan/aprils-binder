@@ -456,7 +456,7 @@
 
   function stuffCard() {
     const c = S.c;
-    if (!c.queue.length) return lastStuffing().length ? '<button class="replaycard" data-act="stuff-replay"><span class="ricon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg></span><span class="rtext"><span class="small strong">Stuff it again, just for fun</span><span class="small">Replay your last stuffing with the notes and the sounds. Nothing changes.</span></span></button>' : '';
+    if (!c.queue.length) return lastStuffing().length ? '<button class="replaycard" data-act="stuff-replay"><span class="ricon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg></span><span class="rtext"><span class="small strong">Stuff it again, just for fun</span><span class="small">Enjoy filling your envelopes again, with all the notes and sounds. Your balances stay the same.</span></span></button>' : '';
     const total = c.queue.reduce((s, q) => s + q.total, 0);
     // Say what this stuffing is: a fresh month, or topping up envelopes that already hold some of this month's money.
     const qe = c.queue.map((q) => c.envs.find((v) => v.id === q.id)); const started = qe.some((v) => v && v.stuffedMonth > 0) || c.envs.some((v) => v.period !== 'event' && v.stuffedMonth > 0);
