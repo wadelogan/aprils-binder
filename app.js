@@ -11,6 +11,9 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const BINDER = ['art/binder-blush.webp', 'art/binder-blue.webp', 'art/binder-blush.webp', 'art/binder-matcha.webp'];
   const CHARMS = [[10000, 'art/charm-10k-flower.webp', 'flower'], [25000, 'art/charm-25k-bow.webp', 'bow'], [50000, 'art/charm-50k-star.webp', 'star'], [75000, 'art/charm-75k-butterfly.webp', 'butterfly'], [100000, 'art/charm-100k-heart.webp', 'heart']];
+  // Open pockets. Everyday, Extras and Events have their own drawn clasps in the second set.
+  const POCKET_V2 = { everyday: 1, extras: 1, events: 1 };
+  const pocketArt = (kind, id) => 'art/pocket-' + kind + '-' + id + (POCKET_V2[id] ? '-v2' : '') + '.webp';
   const ART = { bills: 'art/env-bills.webp', everyday: 'art/env-everyday.webp', family: 'art/env-family.webp', extras: 'art/env-extras.webp', events: 'art/env-events.webp' };
   const TINT = { bills: '#FBD0DF', everyday: '#BCDDFB', family: '#F9D5C2', extras: '#D9CCF7', events: '#CFE3B8' };
   const DOT = { bills: '#E66F9C', everyday: '#4C96DD', family: '#E08A5C', extras: '#8E6FD8', events: '#6FA04A' };
@@ -456,9 +459,14 @@
 
   function stuffCard() {
     const c = S.c;
-    if (!c.queue.length) return lastStuffing().length ? '<button class="replaycard" data-act="stuff-replay"><span class="ricon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg></span><span class="rtext"><span class="small strong">Stuff it again, just for fun</span><span class="small">Replay your last stuffing with the notes and the sounds. Nothing changes.</span></span></button>' : '';
+    if (!c.queue.length) return lastStuffing().length ? '<button class="replaycard" data-act="stuff-replay"><span class="ricon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg></span><span class="rtext"><span class="small strong">Stuff it again, just for fun</span><span class="small">Enjoy filling your envelopes again, with all the notes and sounds. Your balances stay the same.</span></span></button>' : '';
     const total = c.queue.reduce((s, q) => s + q.total, 0);
-    return '<button class="stuffcard" data-act="stuff-start"><img src="' + (BINDER[S.theme] || BINDER[0]) + '" alt=""><span class="stufftext"><span class="small strong">New money is here</span><span class="big">' + P(total) + ' ready to stuff</span><span class="small">Tap to count it into ' + (c.queue.length === 1 ? 'one envelope' : c.queue.length + ' envelopes') + '.</span></span></button>';
+    // Say what this stuffing is: a fresh month, or topping up envelopes that already hold some of this month's money.
+    const qe = c.queue.map((q) => c.envs.find((v) => v.id === q.id)); const started = qe.some((v) => v && v.stuffedMonth > 0) || c.envs.some((v) => v.period !== 'event' && v.stuffedMonth > 0);
+    const one = c.queue.length === 1 ? qe[0] : null;
+    const head = !started ? 'Time to fill your ' + c.next.thisName + ' envelopes' : (one ? 'Finish filling ' + one.name : 'Finish filling your envelopes');
+    const sub = one && started ? 'This brings your ' + one.name + ' envelope up to ' + whole(Math.max(0, one.left) + c.queue[0].total) + '.' : 'Tap to count it into ' + (c.queue.length === 1 ? 'one envelope' : c.queue.length + ' envelopes') + '.';
+    return '<button class="stuffcard" data-act="stuff-start"><img src="' + (one && started ? (ART[one.id] || ART.bills) : (BINDER[S.theme] || BINDER[0])) + '" alt=""><span class="stufftext"><span class="small strong">' + esc(head) + '</span><span class="big">' + P(total) + ' ready to stuff</span><span class="small">' + esc(sub) + '</span></span></button>';
   }
 
   function stuffScreen() {
@@ -475,7 +483,7 @@
     return '<div class="scroll"><div class="head"><div><h1>My binder</h1><div class="small">' + (st.replay ? 'Replay. ' : '') + 'Envelope ' + (st.i + 1) + ' of ' + st.queue.length + '</div></div><button class="pill" data-act="sound" aria-pressed="' + S.sound + '">Sound ' + (S.sound ? 'on' : 'off') + '</button></div>' +
       (st.replay ? '<div class="note">This is a replay. Your envelopes stay exactly as they are.</div>' : '') +
       '<div class="small strong">' + (full ? 'Every note is in.' : 'Tap a stack to tuck one note in.') + '</div><div class="tray">' + tray + '</div>' +
-      '<div class="pocket"><img src="art/pocket-empty-' + q.id + '.webp" alt="">' + notes + (n ? '' : '<div class="pempty">Nothing in here yet.</div>') + '<img class="pfront" src="art/pocket-front-' + q.id + '.webp" alt=""></div>' +
+      '<div class="pocket"><img src="' + pocketArt('empty', q.id) + '" alt="">' + notes + (n ? '' : '<div class="pempty">Nothing in here yet.</div>') + '<img class="pfront" src="' + pocketArt('front', q.id) + '" alt=""></div>' +
       '<div class="envhead"><div class="script">' + esc(v.name) + '</div><div class="huge" role="status">' + P(inAmt) + '</div><div class="small">of ' + P(q.notes) + ' to count in' + (q.coins > 0 ? ', plus ' + P(q.coins) + ' in coins added for you' : '') + '</div></div>' +
       (full ? '<div class="script tucked" role="status">All tucked in</div><button class="btn primary" data-act="stuff-next"' + (S.busy ? ' disabled' : '') + '>' + (last ? 'Close my binder' : 'Next envelope') + '</button>'
         : '<div class="two"><button class="btn" data-act="stuff-all">Count all</button><button class="btn" data-act="stuff-undo"' + (n ? '' : ' disabled') + '>Take one back</button></div><button class="textlink center" data-act="stuff-later"' + (S.busy ? ' disabled' : '') + '>' + (st.replay ? 'Stop the replay' : 'Finish later') + '</button>') +
@@ -526,8 +534,8 @@
   function homeScreen() {
     const c = S.c; const ev = c.envs.find((v) => v.id === 'everyday');
     const daysLeft = c.next.dim - c.next.day + 1;
-    const guide = ev && ev.period === 'month' && ev.left > 0 && daysLeft >= 7 ? ' That is about ' + whole(Math.floor(ev.left / (daysLeft / 7) / 50) * 50) + ' a week for the rest of ' + c.next.thisName + '.' : '';
-    const undoSave = S.lastSave && c.live.some((e) => e.id === S.lastSave) ? '<button class="textlink center" data-act="void-entry" data-id="' + S.lastSave + '"' + (S.busy ? ' disabled' : '') + '>That was a mistake. Undo it.</button>' : '';
+    const guide = ev && ev.period === 'month' && ev.left > 0 && daysLeft >= 7 && !c.queue.some((q) => q.id === 'everyday') ? ' That is about ' + whole(Math.floor(ev.left / (daysLeft / 7) / 50) * 50) + ' a week for the rest of ' + c.next.thisName + '.' : '';
+    const undoSave = S.lastSave && c.live.some((e) => e.id === S.lastSave) ? '<button class="textlink center" data-act="void-entry" data-id="' + S.lastSave + '"' + (S.busy ? ' disabled' : '') + '>Undo that move</button>' : '';
     const fromAdmin = S.data.log.filter((l) => S.admin && l.by === S.admin.id).slice(0, 4);
     return '<div class="scroll">' +
       '<div class="head"><div><div class="small">' + esc(monthName(c.tz)) + '</div><h1>Hi ' + esc(isAdmin() ? ((S.data.profiles.find((p) => p.role === 'april') || {}).display_name || 'there') : S.me.display_name) + '</h1></div><button class="pill iconpill" data-act="themes" aria-expanded="' + S.showThemes + '" aria-label="Themes" title="Themes"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.8-.9 1.8-1.8 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-1 .8-1.8 1.8-1.8H17a4 4 0 0 0 4-4c0-4.4-4-8-9-8z"/><circle cx="7.5" cy="11.5" r="1.1" fill="currentColor"/><circle cx="10" cy="7.5" r="1.1" fill="currentColor"/><circle cx="14.5" cy="7.5" r="1.1" fill="currentColor"/><circle cx="17" cy="11" r="1.1" fill="currentColor"/></svg></button></div>' +
@@ -609,7 +617,7 @@
     const out = []; let rest = Math.max(0, v.left); [1000, 500, 200, 100, 50, 20].forEach((d) => { while (rest >= d && out.length < 40) { out.push(d); rest -= d; } });
     const shown = out.slice(0, 7).reverse(); const fill = Math.min(1, v.plan ? Math.max(0, v.left) / v.plan : (v.left > 0 ? 1 : 0));
     const notes = shown.map((d, i) => { const layer = shown.length - 1 - i; const side = layer % 2 ? 1 : -1; return '<img class="pnote" alt="" src="art/note-' + d + '.webp" style="left:' + (13.33 + side * layer * 0.9) + '%;top:' + Math.max(1, 13 - 7 * fill - layer * 1.3) + '%;transform:rotate(' + (side * layer * 1.7) + 'deg)">'; }).join('');
-    return '<div class="pocket"><img src="art/pocket-empty-' + v.id + '.webp" alt="">' + notes + (shown.length ? '' : '<div class="pempty">' + (v.left < 0 ? 'Overspent.' : (v.everStuffed ? 'Nothing left in here.' : 'Not stuffed yet.')) + '</div>') + '<img class="pfront" src="art/pocket-front-' + v.id + '.webp" alt=""></div>';
+    return '<div class="pocket"><img src="' + pocketArt('empty', v.id) + '" alt="">' + notes + (shown.length ? '' : '<div class="pempty">' + (v.left < 0 ? 'Overspent.' : (v.everStuffed ? 'Nothing left in here.' : 'Not stuffed yet.')) + '</div>') + '<img class="pfront" src="' + pocketArt('front', v.id) + '" alt=""></div>';
   }
 
   function askScreen() {
