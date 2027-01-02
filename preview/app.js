@@ -850,6 +850,15 @@
       (past.length > 1 ? '<h3>Spending each month</h3>' + barChart(past.map((x) => ({ label: monLabel(x.slice(1)), value: monthView(x).spent })), 0, 'Spending from the plan envelopes each month') : '') + '</section>';
   }
 
+  // Practice and demo only: set up a moment that is rare in real life, so its screens can be looked at. Nothing here is ever saved.
+  const SCENARIOS = [['leftover', 'New month, money left over', 'Her celebration card, then the offer for the savings jar.'], ['over', 'New month, Everyday overspent', 'Everyday starts the month short, and it shows under Your attention.'], ['send', 'A send arrives', 'Her card that splits a send between the plan and the jar.'], ['full', 'The jar is full', 'A send once savings has reached the goal, so the extra goes to Overflow.']];
+  function scenarioCard() {
+    if (!S.api || !S.api.demo) return '';
+    return '<section class="dcard scen"><h2>Try a moment</h2><div class="rsub">Only in practice mode. Each button sets up a moment that is rare in real life so you can see its screens. Nothing is saved, and reloading the page clears it. They stack, so reload between two if you want a clean start.</div><div class="rgrid">' +
+      SCENARIOS.map((s) => '<div class="ritem"><div class="rtitle sm">' + s[1] + '</div><div class="rsub">' + s[2] + '</div><div class="ropts"><button class="dbtn primary" data-act="scenario" data-id="' + s[0] + '"' + (S.busy ? ' disabled' : '') + '>Set it up</button></div></div>').join('') + '</div>' +
+      (S.scenNote ? '<div class="okline" role="status">' + esc(S.scenNote) + '</div>' : '') + '</section>';
+  }
+
   function dashScreen() {
     const c = S.c; const tz = c.tz; const now = new Date(); const t = tzParts(now, tz);
     const unsure = c.live.filter((e) => e.unsure && e.kind === 'expense');
@@ -992,7 +1001,7 @@
 
     const recent = c.live.slice(0, 25).map((e) => '<tr><td>' + esc(when(e.occurred_at, tz)) + '</td><td>' + esc(e.kind === 'env_move' ? envName(e.from_envelope) + ' to ' + envName(e.to_envelope) : (e.kind === 'stuff' ? 'Stuffed ' + envName(e.envelope) : (e.kind === 'send' ? 'Send logged' : (e.kind === 'transfer' ? 'Transfer, ' + acctName(e.from_account) + ' to ' + acctName(e.to_account) : (e.note || 'No note'))))) + (e.edit_note ? '<div class="rsub">' + esc(e.edit_note) + '</div>' : '') + '</td><td class="r">' + P(e.amount) + '</td><td>' + (e.kind === 'expense' ? '<label class="sr" for="mv-' + e.id + '">Envelope</label><select id="mv-' + e.id + '" data-change="move-entry" data-id="' + e.id + '">' + c.envs.filter((v) => v.period !== 'event' || e.envelope === v.id).map((v) => '<option value="' + v.id + '"' + (e.envelope === v.id ? ' selected' : '') + '>' + esc(v.name) + '</option>').join('') + '</select>' : (e.kind === 'env_move' ? 'Move' : '')) + '</td><td>' + esc(acctName(e.account || e.to_account)) + '</td></tr>').join('');
     return '<div class="dshell">' + nav + '<div class="dwrap"><header class="dhead" id="sec-top"><div><div class="brand">April\'s Binder</div><h1>' + esc(S.data.settings.dash_name || S.me.display_name) + '\'s dashboard</h1>' + (S.nameEdit ? '<div class="sendform"><label for="dash-name">Your name on this dashboard. ' + esc(aprilName()) + ' still sees ' + esc(S.me.display_name) + '.</label><input id="dash-name" type="text" maxlength="30" value="' + esc(S.nameEdit.value) + '" data-bind="nameEdit.value"><button class="dbtn" data-act="name-save"' + (S.busy ? ' disabled' : '') + '>Save</button><button class="dbtn" data-act="name-cancel">Cancel</button></div>' : '') + '<div class="rsub">' + esc(now.toLocaleDateString('en-US', { timeZone: tz, weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })) + ', ' + esc(aprilName()) + '\'s date</div></div><div class="dacts">' + (S.api.demo ? '' : '<a class="dbtn alink" href="?practice">Practice mode</a>') + '<button class="dbtn" data-act="view" data-id="april">See the binder view</button>' + (S.nameEdit ? '' : '<button class="dbtn" data-act="name-edit">' + (S.data.settings.dash_name ? 'Change name' : 'Set my name') + '</button>') + '<button class="dbtn" data-act="reload">Refresh</button><button class="dbtn" data-act="signout">Sign out</button></div></header>' +
-      hero +
+      hero + scenarioCard() +
       '<section class="dcard" id="sec-review"><div class="line"><h2>Your attention</h2><b class="amber">' + (items.length ? items.length + (items.length === 1 ? ' decision waiting' : ' decisions waiting') : (att.length ? 'No decisions waiting' : 'All clear')) + '</b></div>' + (items.length ? '<div class="rgrid">' + items.join('') + '</div>' : (att.length ? '' : '<div class="rsub">Nothing needs you right now.</div>')) + attention + doneBlock + '</section>' +
       sendCard + nextPlan + '<div class="dgrid"><section class="dcard" id="sec-plan"><h2>Plan against actual</h2>' + fillSwitch + lanes + (act && evEnv ? '<div class="lane"><div class="line"><b>Event: ' + esc(act.name) + '</b><span>' + esc(act.status) + '</span></div><div class="rsub">' + (act.status === 'stuffed' ? leftText(evEnv.left) + ' of ' + P(act.approved) : 'Asked ' + P(act.asked)) + '</div>' + (act.status === 'stuffed' ? '<div class="ropts"><button class="dbtn" data-act="ev-close" data-id="' + act.id + '">Close this event</button></div>' : '') + '</div>' : '') + '</section>' +
       '<div class="dstack" id="sec-savings">' + savings + '<section class="dcard"><h2>Account balances</h2>' + c.accounts.map((a) => '<div class="line"><span class="balname">' + esc(a.name) + '<span class="rsub blk">' + esc(countedLine(a)) + '</span></span><b>' + P(a.balance) + '</b></div>').join('') + '<div class="line top"><b>Total</b><b>' + P(total) + '</b></div><div class="rsub">Starting balances plus every entry since. Nothing here is typed over. A date appears when ' + esc(aprilName()) + ' counts that account in her balance check.</div></section></div></div>' +
@@ -1197,6 +1206,27 @@
     'name-cancel'() { S.nameEdit = null; render(); },
     'name-save'() { const v = String(S.nameEdit.value || '').trim().slice(0, 30); run(async () => { await S.api.setSetting('dash_name', v); S.nameEdit = null; await refresh(); }); },
     'cheer-ok'() { store.set('binder-cheer', S.c.monthKey); render(); },
+    scenario(el) {
+      if (!S.api || !S.api.demo) return;          // never outside practice or the demo
+      const id = el.dataset.id; const tz = S.c.tz; const t = tzParts(new Date(), tz); const lastMonth = new Date(Date.UTC(t.y, t.m - 1, 1, 4) - 3 * 86400000).toISOString();
+      run(async () => {
+        const add = (o) => S.api.addEntry(Object.assign({ note: 'Practice' }, o));
+        if (id === 'leftover') {
+          for (const x of [['everyday', 2000], ['family', 500], ['extras', 1500]]) if (S.c.envs.some((v) => v.id === x[0])) await add({ kind: 'stuff', amount: x[1], envelope: x[0], occurred_at: lastMonth });
+          await refresh(); const need = r2(S.c.leftoverTotal - Math.max(0, S.c.reward)); const short = r2(Math.max(0, -S.c.spare) + need);
+          if (short > 0) { await add({ kind: 'money_in', amount: short, to_account: 'bank', note: 'Practice money' }); await refresh(); }
+          try { window.localStorage.removeItem('binder-cheer'); } catch (e) {}
+          S.scenNote = 'Set up. Last month ended with ' + P(S.c.leftoverTotal) + ' left over. Click See the binder view to see her cards.';
+        }
+        if (id === 'over') { await add({ kind: 'expense', amount: 2000, envelope: 'everyday', account: 'cash', note: 'Practice overspend', occurred_at: lastMonth }); await refresh(); S.scenNote = 'Set up. Everyday ended last month ' + P(2000) + ' over. Look under Your attention, then at her Everyday envelope in the binder view.'; }
+        if (id === 'send' || id === 'full') {
+          if (id === 'full') { const sav = S.c.accounts.find((a) => a.id === 'savings'); const goal = Number(S.data.settings.savings_goal) || 100000; if (sav && sav.balance < goal) { await add({ kind: 'money_in', amount: r2(goal - sav.balance), to_account: 'savings', note: 'Practice savings' }); await refresh(); } }
+          const amt = Math.max(15000, S.c.perSend + 5000); const sp = splitFor(amt); const target = S.c.spare < 0 ? 'your envelopes' : S.c.next.name;
+          await add({ kind: 'send', amount: amt, to_account: 'bank', note: 'Sent by ' + S.me.display_name, meta: { plan: sp.plan, savings: sp.savings, overflow: sp.overflow, target: target } }); await refresh();
+          S.scenNote = 'Set up. A send of ' + P(amt) + ' arrived: ' + P(sp.plan) + ' for the plan, ' + P(sp.savings) + ' for the jar' + (sp.overflow > 0 ? ', ' + P(sp.overflow) + ' for Overflow' : '') + '. Click See the binder view to see her card.';
+        }
+      });
+    },
     jump(el) { const s = document.getElementById(el.dataset.id); if (s && s.scrollIntoView) s.scrollIntoView({ behavior: 'smooth', block: 'start' }); },
     'more-sends'() { S.sendRows = (S.sendRows || 8) + 20; render(); },
     signout() { run(async () => { try { await S.api.signOut(); } catch (e) { if (!isNet(e)) throw e; } try { window.localStorage.removeItem('binder-data-' + S.user.id); window.localStorage.removeItem('binder-last-user'); } catch (e) {} S.offline = false; S.user = null; S.me = null; S.data = null; S.screen = 'login'; S.view = null; }); },
