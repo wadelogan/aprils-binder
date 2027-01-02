@@ -271,8 +271,10 @@ table.sends select.need{border-color:#9A4A14;background:#FFF6E6;color:#5C3A12;fo
 .dcard.scen{border-style:dashed;background:#FBFCF9}
 .card.cheer{position:relative;overflow:hidden;align-items:stretch}.card.cheer .line{align-items:center}.card.cheer .line b{line-height:1}
 .cheerribbon{display:block;width:min(100%,360px);height:auto;margin:-4px auto 2px}
-.savecard.reward{position:relative}.rewardjar{position:absolute;top:12px;right:14px;width:46px;height:58px;object-fit:contain}.savecard.reward>.small.strong,.savecard.reward>.big{padding-right:58px}
+.savecard.reward{position:relative}.rewardjar{position:absolute;top:10px;right:12px;display:block}.rewardjar .jar{width:56px;height:70px}.savecard.reward>.small.strong,.savecard.reward>.big{padding-right:58px}
 .burst{position:absolute;inset:0;pointer-events:none}.burst img{position:absolute;top:-24px;height:auto;opacity:0}
 @media (prefers-reduced-motion: no-preference){.burst img{animation:cheerfall 2.6s cubic-bezier(.35,.1,.6,1) both}.burst img:nth-child(3n){animation-duration:3.1s}.burst img:nth-child(4n){animation-duration:2.2s}@keyframes cheerfall{0%{opacity:0;top:-24px;transform:rotate(0)}8%{opacity:1}85%{opacity:1}100%{opacity:0;top:100%;transform:rotate(260deg)}}}
 details.pm{border-top:1px solid var(--line,#E4E7DF);padding:8px 0}details.pm:first-of-type{border-top:0}details.pm summary{display:flex;align-items:center;gap:10px;min-height:44px;cursor:pointer;list-style:none}details.pm summary::-webkit-details-marker{display:none}details.pm summary .grow{display:flex;flex-direction:column}details.pm .line{padding:4px 0;align-items:center}
 .card.cheer{flex:none}details.pm summary{color:inherit;font-size:inherit;font-weight:inherit;padding:0}
+.jarplus{display:inline-block;align-self:flex-start;margin:2px 0;padding:2px 10px;border-radius:12px;background:var(--soft);color:var(--deep);font-size:14px;font-weight:900}
+@media (prefers-reduced-motion: no-preference){.jarplus{animation:jarplus .5s .75s cubic-bezier(.3,1.6,.5,1) both}@keyframes jarplus{from{opacity:0;transform:scale(.6)}}.jar.fill.late .jarcash img{animation-delay:.8s}.jar.fill.late .jarcash img:nth-child(2n){animation-delay:.92s}.jar.fill.late .jarcash img:nth-child(3n){animation-delay:1.04s}}

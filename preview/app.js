@@ -530,18 +530,19 @@
   function jarArt(pct) {
     const order = [1000, 500, 1000, 200, 100, 1000, 500, 50, 1000, 200];
     const notes = order.map((d, i) => { const lift = (9 - i) / 9; return '<img alt="" src="art/note-' + d + '.webp" style="left:' + (15 + ((i * 29) % 3) * 10 + ((i * 7) % 3)) + '%;top:' + (76 - lift * Math.max(0, pct * 61 - 15)) + '%;transform:rotate(' + ((((i * 47) % 9) - 4) * 5) + 'deg)">'; }).join('');
-    return '<div class="jar' + (S.lastSave && !S.lastOver ? ' fill' : '') + '" aria-hidden="true"><img src="art/jar-back.webp" alt=""><div class="jarcash" style="-webkit-mask-image:url(art/jar-cash-mask.webp);mask-image:url(art/jar-cash-mask.webp)">' + (pct > 0.02 ? notes : '') + '</div><img src="art/jar-front-v2.webp" alt=""></div>';
+    return '<div class="jar' + (S.lastSave && !S.lastOver ? ' fill' : '') + (S.jarAnim && !S.jarAnim.done ? ' late' : '') + '" aria-hidden="true"><img src="art/jar-back.webp" alt=""><div class="jarcash" style="-webkit-mask-image:url(art/jar-cash-mask.webp);mask-image:url(art/jar-cash-mask.webp)">' + (pct > 0.02 ? notes : '') + '</div><img src="art/jar-front-v2.webp" alt=""></div>';
   }
 
   function jar() {
     const sav = S.c.accounts.find((a) => a.id === 'savings'); if (!sav) return '';
     const goal = Number(S.data.settings.savings_goal) || 100000; const pct = Math.max(0, Math.min(1, sav.balance / goal));
+    const an = S.jarAnim && !S.jarAnim.done ? S.jarAnim : null; const shown = an ? an.from : sav.balance; const shownPct = Math.round(Math.max(0, Math.min(1, shown / goal)) * 100);
     const order = [1000, 500, 1000, 200, 100, 1000, 500, 50, 1000, 200];
     const notes = order.map((d, i) => { const lift = (9 - i) / 9; return '<img alt="" src="art/note-' + d + '.webp" style="left:' + (15 + ((i * 29) % 3) * 10 + ((i * 7) % 3)) + '%;top:' + (76 - lift * Math.max(0, pct * 61 - 15)) + '%;transform:rotate(' + ((((i * 47) % 9) - 4) * 5) + 'deg)">'; }).join('');
     const next = CHARMS.find((c) => sav.balance < c[0]);
     void notes;
     const charms = '<div class="charms">' + CHARMS.map((c) => '<img src="' + c[1] + '" alt="' + (sav.balance >= c[0] ? 'Earned: ' : 'Not yet: ') + whole(c[0]) + ' charm" class="' + (sav.balance >= c[0] ? '' : 'locked') + '">').join('') + '</div>';
-    return '<button class="card jarbtn" data-act="tab" data-id="savings" aria-label="Open our savings jar, ' + Math.round(pct * 100) + ' percent full"><span class="jarcard">' + jarArt(pct) + '<span class="jartext"><span class="script">Our savings jar</span><span class="big">' + P(sav.balance) + '</span><span class="small">' + Math.round(pct * 100) + '% of the ' + whole(goal) + ' goal</span>' + (sav.balance < goal ? '<span class="small strong">' + P(goal - sav.balance) + ' to go</span>' : '') + '</span><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#50608A" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></span>' + charms + '<span class="small">' + (next ? 'Your next charm: just ' + P(next[0] - sav.balance) + ' until you unlock the ' + next[2] + '.' : 'Every charm is earned. The jar is full.') + '</span></button>';
+    return '<button class="card jarbtn" data-act="tab" data-id="savings" aria-label="Open our savings jar, ' + Math.round(pct * 100) + ' percent full"><span class="jarcard">' + jarArt(pct) + '<span class="jartext"><span class="script">Our savings jar</span><span class="big" data-jar="bal">' + P(shown) + '</span>' + (an ? '<span class="jarplus">+' + P(r2(an.to - an.from)) + '</span>' : '') + '<span class="small" data-jar="pct">' + shownPct + '% of the ' + whole(goal) + ' goal</span>' + (shown < goal ? '<span class="small strong" data-jar="togo">' + P(goal - shown) + ' to go</span>' : '') + '</span><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#50608A" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></span>' + charms + '<span class="small">' + (next ? 'Your next charm: just ' + P(next[0] - sav.balance) + ' until you unlock the ' + next[2] + '.' : 'Every charm is earned. The jar is full.') + '</span></button>';
   }
 
   // Her savings jar on its own screen: the big jar, every charm, how it is filling, and what has gone in and out.
@@ -561,7 +562,7 @@
     return '<div class="scroll"><button class="pill back" data-act="tab" data-id="home">‹ My binder</button>' +
       '<h1>Our savings jar</h1>' +
       '<div class="bigjar">' + jarArt(pct) + '</div>' +
-      '<div class="envhead"><div class="huge">' + P(sav.balance) + '</div><div class="small">' + Math.round(pct * 100) + '% of the ' + whole(goal) + ' goal.' + (left > 0 ? ' ' + P(left) + ' to go.' : '') + '</div></div>' +
+      '<div class="envhead"><div class="huge" data-jar="bal">' + P(S.jarAnim && !S.jarAnim.done ? S.jarAnim.from : sav.balance) + '</div><div class="small">' + Math.round(pct * 100) + '% of the ' + whole(goal) + ' goal.' + (left > 0 ? ' ' + P(left) + ' to go.' : '') + '</div></div>' +
       saveCard() +
       '<div class="card soft"><div class="small strong">' + (next ? 'Your next charm' : 'Every charm is earned') + '</div><div class="mid">' + (next ? 'Just ' + P(next[0] - sav.balance) + ' until you unlock the ' + next[2] + '.' : 'The jar is full.') + '</div><div class="small">' + esc(paceLine) + '</div></div>' +
       '<div class="card"><h2>Your charms</h2>' + CHARMS.map((x) => { const got = sav.balance >= x[0]; return '<div class="row"><img class="charmpic' + (got ? '' : ' locked') + '" src="' + x[1] + '" alt=""><div class="grow"><div class="rt">' + charmName(x) + '</div><div class="small">At ' + whole(x[0]) + '</div></div><b class="nowrap' + (got ? ' deep' : '') + '">' + (got ? 'Earned' : P(x[0] - sav.balance) + ' to go') + '</b></div>'; }).join('') + '</div>' +
@@ -593,6 +594,19 @@
   }
 
   // How a send splits between the plan and the savings jar. The dashboard prefills this and it can be changed there.
+  // After she moves money to savings: bring the jar into view first, then let her watch the number climb.
+  function jarCount() {
+    const a = S.jarAnim; if (!a) return;
+    const j = document.querySelector('.jar'); if (j && j.scrollIntoView) j.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    const put = (v) => { document.querySelectorAll('[data-jar="bal"]').forEach((el) => { el.textContent = P(v); }); document.querySelectorAll('[data-jar="pct"]').forEach((el) => { el.textContent = Math.round(Math.max(0, Math.min(1, v / a.goal)) * 100) + '% of the ' + whole(a.goal) + ' goal'; }); document.querySelectorAll('[data-jar="togo"]').forEach((el) => { el.textContent = P(Math.max(0, a.goal - v)) + ' to go'; }); };
+    const still = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const finish = () => { put(a.to); a.done = true; };
+    if (still) { finish(); return; }
+    const tick = window.requestAnimationFrame ? (f) => window.requestAnimationFrame(f) : (f) => setTimeout(f, 16); let t0 = 0;
+    const step = () => { if (S.jarAnim !== a) return; if (!t0) t0 = Date.now(); const p = Math.min(1, (Date.now() - t0) / 1500); const e = 1 - Math.pow(1 - p, 3); if (p >= 1) { finish(); return; } put(r2(a.from + (a.to - a.from) * e)); tick(step); };
+    setTimeout(step, 750);
+  }
+
   function splitFor(amount, planPart) {
     const c = S.c; const sav = c.accounts.find((x) => x.id === 'savings'); const goal = Number(S.data.settings.savings_goal) || 100000;
     let plan = planPart === undefined ? Math.min(amount, c.perSend) : planPart; const rest = r2(amount - plan);
@@ -605,9 +619,10 @@
 
   function saveCard() {
     const c = S.c; const p = c.pendingSaves[c.pendingSaves.length - 1]; if (!p) return '';
+    const savR = c.accounts.find((a) => a.id === 'savings'); const rewardPct = savR ? Math.max(0, Math.min(1, savR.balance / (Number(S.data.settings.savings_goal) || 100000))) : 0;
     if (p.reward && cheerShowing()) return '';          // one thing at a time: the good news first, then the jar
-    if (p.reward && !S.saveLater) return '<div class="savecard reward"><img class="rewardjar" src="art/jar-front-v2.webp" alt=""><div class="small strong">A little more for our jar</div><div class="big">' + P(p.amount) + ' ready to save</div>' +
-      '<div class="small">Because you had money left over in ' + esc(p.from) + ', ' + esc(c.next.thisName) + '\'s envelopes needed ' + P(p.amount) + ' less to fill. ' + esc(c.next.thisName) + ' is fully covered, so this extra can go into our savings jar.</div>' +
+    if (p.reward && !S.saveLater) return '<div class="savecard reward"><span class="rewardjar">' + jarArt(rewardPct).replace(' fill', '') + '</span><div class="small strong">A little more for our jar</div><div class="big">' + P(p.amount) + ' ready to save</div>' +
+      '<div class="small">Your ' + esc(p.from) + ' leftovers gave ' + esc(c.next.thisName) + ' a head start. All your ' + esc(c.next.thisName) + ' envelopes are covered, so this extra money can go into our savings jar.</div>' +
       '<div class="small strong">Your envelope balances stay the same.</div>' +
       '<div class="small">Open GoTyme and move ' + P(p.amount) + ' from Checking to Savings. Come back here when you are done.</div>' +
       '<button class="btn primary" data-act="save-moved" data-id="reward" data-dest="savings"' + (S.busy ? ' disabled' : '') + '>I moved it</button><button class="textlink center" data-act="save-later">Remind me later</button></div>';
@@ -1186,9 +1201,10 @@
       const p = S.c.pendingSaves.find(same); if (!p) { render(); return; }
       run(async () => {
         await refresh(); const still = S.c.pendingSaves.find(same); if (!still) return;      // already recorded on another device
+        const savWas = (S.c.accounts.find((a) => a.id === 'savings') || {}).balance || 0;
         const en = await S.api.addEntry({ id: uuid(), kind: 'transfer', amount: still.amount, from_account: 'bank', to_account: dest, note: dest === 'overflow' ? 'To Overflow' : 'To the savings jar', meta: p.reward ? { reward: p.reward } : { send_id: p.id } });
         flip(4); await refresh(); S.lastSave = en.id; S.lastOver = dest === 'overflow'; S.saveLater = false; S.flash = P(still.amount) + (dest === 'overflow' ? ' is in Overflow.' : ' is in our jar.'); if (dest === 'savings') S.flash = 'You added ' + P(still.amount) + ' to our jar! We are a little closer to our goal.';
-        if (dest === 'savings') setTimeout(() => { const j = document.querySelector('.jar'); if (j && j.scrollIntoView) j.scrollIntoView({ block: 'center', behavior: 'smooth' }); }, 80);
+        if (dest === 'savings') { const savNow = (S.c.accounts.find((a) => a.id === 'savings') || {}).balance || 0; S.jarAnim = { from: savWas, to: savNow, goal: Number(S.data.settings.savings_goal) || 100000, done: false }; setTimeout(jarCount, 80); }
       });
     },
     'reset-ask'() { S.confirmReset = true; render(); },
