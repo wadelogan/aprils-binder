@@ -605,8 +605,10 @@
 
   function saveCard() {
     const c = S.c; const p = c.pendingSaves[c.pendingSaves.length - 1]; if (!p) return '';
-    if (p.reward && !S.saveLater) return '<div class="savecard"><div class="small strong">A little more for our jar</div><div class="big">' + P(p.amount) + ' for your savings jar</div>' +
-      '<div class="small">You had money left over in ' + esc(p.from) + ', and ' + esc(c.next.thisName) + ' is fully covered. So this can go into our savings jar.</div>' +
+    if (p.reward && cheerShowing()) return '';          // one thing at a time: the good news first, then the jar
+    if (p.reward && !S.saveLater) return '<div class="savecard"><div class="small strong">A little more for our jar</div><div class="big">' + P(p.amount) + ' ready to save</div>' +
+      '<div class="small">Because you had money left over in ' + esc(p.from) + ', ' + esc(c.next.thisName) + '\'s envelopes needed ' + P(p.amount) + ' less to fill. ' + esc(c.next.thisName) + ' is fully covered, so this extra can go into our savings jar.</div>' +
+      '<div class="small strong">Your envelope balances stay the same.</div>' +
       '<div class="small">Open GoTyme and move ' + P(p.amount) + ' from Checking to Savings. Come back here when you are done.</div>' +
       '<button class="btn primary" data-act="save-moved" data-id="reward" data-dest="savings"' + (S.busy ? ' disabled' : '') + '>I moved it</button><button class="textlink center" data-act="save-later">Remind me later</button></div>';
     const over = p.dest === 'overflow'; const same = c.pendingSaves.filter((x) => x.id === p.id);
@@ -621,12 +623,13 @@
   }
 
   // The first days of a month: what she had left over last month, said once and only when there is something to cheer.
+  const cheerShowing = () => !!S.c.leftoverTotal && store.get('binder-cheer') !== S.c.monthKey;
   function cheerCard() {
-    const c = S.c; if (!c.leftoverTotal || store.get('binder-cheer') === c.monthKey) return '';
-    const from = monthLabel(prevMonthKey(c.monthKey));
-    return '<div class="card cheer" role="status"><div class="script">Look what you did in ' + esc(from) + '!</div><div class="small">You finished the month with</div><div class="big">' + P(c.leftoverTotal) + ' left over</div>' +
-      c.leftovers.map((x) => '<div class="line"><span><span class="dot" style="background:' + (DOT[x.id] || '#9AA8C7') + '"></span> ' + esc(x.name) + '</span><b>' + P(x.amount) + '</b></div>').join('') +
-      '<div class="small">It is still in those envelopes, so ' + esc(c.next.thisName) + ' needed less to fill.</div><button class="btn" data-act="cheer-ok">Lovely</button></div>';
+    const c = S.c; if (!cheerShowing()) return '';
+    const from = monthLabel(prevMonthKey(c.monthKey)); const who = isAdmin() ? aprilName() : S.me.display_name;
+    return '<div class="card cheer" role="status"><div class="script">Look what you did, ' + esc(who) + '!</div><div class="small">You finished ' + esc(from) + ' with</div><div class="big">' + P(c.leftoverTotal) + ' left over</div>' +
+      c.leftovers.map((x) => '<div class="line"><span class="cheerenv"><img src="' + (ART[x.id] || ART.bills) + '" alt="">' + esc(x.name) + '</span><b>' + P(x.amount) + '</b></div>').join('') +
+      '<div class="small strong">You gave ' + esc(c.next.thisName) + ' a little head start.</div><button class="btn primary" data-act="cheer-ok">Continue</button></div>';
   }
 
   // Months that are over, said simply: what was spent, and what was left.

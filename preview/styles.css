@@ -267,3 +267,4 @@ table.sends select.need{border-color:#9A4A14;background:#FFF6E6;color:#5C3A12;fo
 .dhead .sendform{margin-top:8px}.dhead .sendform label{color:#DCE7E2}
 .card.cheer{background:var(--soft);gap:8px}.card.cheer .script{font-family:Caveat,cursive;font-size:28px;line-height:1.1;color:var(--deep)}.card.cheer .line .dot{display:inline-block;vertical-align:middle;margin-right:6px}
 .dsel{min-height:44px;border:1px solid #C9D0C6;border-radius:12px;padding:0 10px;font-size:14px;font-weight:700;background:#FFF;color:#0F1E2C}
+.cheerenv{display:inline-flex;align-items:center;gap:10px}.cheerenv img{width:44px;height:30px;object-fit:contain}
