@@ -282,7 +282,7 @@
     ev: { form: false, name: '', amount: '', err: '' },
     chk: { vals: {}, done: false, open: '', fix: null, recorded: [] },
     done: [], planEdit: null, evAmt: {}, imp: '', confirmReset: false,
-    offline: false, flushing: false
+    offline: false, flushing: false, greet: null
   };
   const THEMES = [
     { name: 'Cotton Candy', ground: '#F6F9FF', main: '#BCDDFB', soft: '#FDE7EF', accent: '#FBD0DF', strong: '#EE7FA8', deep: '#9C2B5B', line: '#DCE6F5' },
@@ -507,6 +507,29 @@
     return '<div class="card"><div class="jarcard">' + jarArt(pct) + '<div><div class="script">Our savings jar</div><div class="big">' + P(sav.balance) + '</div><div class="small">' + Math.round(pct * 100) + '% of the ' + whole(goal) + ' goal</div></div></div>' + charms + '<div class="small">' + (next ? 'Your next charm: just ' + P(next[0] - sav.balance) + ' until you unlock the ' + next[2] + '.' : 'Every charm is earned. The jar is full.') + '</div></div>';
   }
 
+  // The hello at the top of her binder. The first time she opens the app in each part of the day it is in Bisaya,
+  // and after that it is English, so it stays a small surprise. Times are her time, not the phone's.
+  function greetParts(now, tz) {
+    const p = tzParts(now, tz); const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', hourCycle: 'h23' }).format(now));
+    const day = p.y + '-' + String(p.m).padStart(2, '0') + '-' + String(p.d).padStart(2, '0'); const md = p.m + '-' + p.d;
+    const lastMonday = (y, m) => { const end = new Date(Date.UTC(y, m, 0)); return end.getUTCDate() - ((end.getUTCDay() + 6) % 7); };
+    const special = { '1-1': 'Malipayong Bag-ong Tuig, {n}!', '2-14': 'Happy Valentine\'s Day, {n}!', '5-1': 'Happy Labor Day, {n}!', '6-12': 'Malipayong Adlaw sa Kagawasan, {n}!' }[md] || (p.m === 8 && p.d === lastMonday(p.y, 8) ? 'Happy National Heroes Day, {n}!' : '');
+    const part = hour >= 5 && hour < 12 ? ['buntag', 'Maayong buntag, {n}!', 'Good morning, {n}'] : (hour === 12 ? ['udto', 'Maayong udto, {n}!', 'Hi {n}'] : (hour >= 13 && hour < 18 ? ['hapon', 'Maayong hapon, {n}!', 'Good afternoon, {n}'] : (hour >= 18 && hour < 22 ? ['gabii', 'Maayong gabii, {n}!', 'Good evening, {n}'] : ['late', 'Hi {n}', 'Hi {n}'])));
+    return { key: day + '-' + part[0], dayKey: day + '-special', special: special, first: part[1], again: part[2] };
+  }
+  function greeting(name) {
+    const g = greetParts(new Date(), S.c.tz);
+    if (!S.greet || S.greet.key !== g.key) {
+      const seen = readJson('binder-greet', {});
+      let text;
+      if (g.special && seen.special !== g.dayKey) { text = g.special; seen.special = g.dayKey; }
+      else { text = seen.part === g.key ? g.again : g.first; }
+      seen.part = g.key; store.set('binder-greet', JSON.stringify(seen));
+      S.greet = { key: g.key, text: text };
+    }
+    return S.greet.text.replace('{n}', name);
+  }
+
   // How a send splits between the plan and the savings jar. The dashboard prefills this and it can be changed there.
   function splitFor(amount) {
     const c = S.c; const sav = c.accounts.find((a) => a.id === 'savings'); const goal = Number(S.data.settings.savings_goal) || 100000;
@@ -538,7 +561,7 @@
     const undoSave = S.lastSave && c.live.some((e) => e.id === S.lastSave) ? '<button class="textlink center" data-act="void-entry" data-id="' + S.lastSave + '"' + (S.busy ? ' disabled' : '') + '>Undo that move</button>' : '';
     const fromAdmin = S.data.log.filter((l) => S.admin && l.by === S.admin.id).slice(0, 4);
     return '<div class="scroll">' +
-      '<div class="head"><div><div class="small">' + esc(monthName(c.tz)) + '</div><h1>Hi ' + esc(isAdmin() ? ((S.data.profiles.find((p) => p.role === 'april') || {}).display_name || 'there') : S.me.display_name) + '</h1></div><button class="pill iconpill" data-act="themes" aria-expanded="' + S.showThemes + '" aria-label="Themes" title="Themes"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.8-.9 1.8-1.8 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-1 .8-1.8 1.8-1.8H17a4 4 0 0 0 4-4c0-4.4-4-8-9-8z"/><circle cx="7.5" cy="11.5" r="1.1" fill="currentColor"/><circle cx="10" cy="7.5" r="1.1" fill="currentColor"/><circle cx="14.5" cy="7.5" r="1.1" fill="currentColor"/><circle cx="17" cy="11" r="1.1" fill="currentColor"/></svg></button></div>' +
+      '<div class="head"><div><div class="small">' + esc(monthName(c.tz)) + '</div><h1 class="greet">' + esc(greeting(isAdmin() ? ((S.data.profiles.find((p) => p.role === 'april') || {}).display_name || 'there') : S.me.display_name)) + '</h1></div><button class="pill iconpill" data-act="themes" aria-expanded="' + S.showThemes + '" aria-label="Themes" title="Themes"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.8-.9 1.8-1.8 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-1 .8-1.8 1.8-1.8H17a4 4 0 0 0 4-4c0-4.4-4-8-9-8z"/><circle cx="7.5" cy="11.5" r="1.1" fill="currentColor"/><circle cx="10" cy="7.5" r="1.1" fill="currentColor"/><circle cx="14.5" cy="7.5" r="1.1" fill="currentColor"/><circle cx="17" cy="11" r="1.1" fill="currentColor"/></svg></button></div>' +
       (S.showThemes ? '<div class="card themes">' + THEMES.map((t, i) => '<button class="themebtn' + (S.theme === i ? ' on' : '') + '" data-act="theme" data-id="' + i + '" aria-pressed="' + (S.theme === i) + '"><span class="sw" style="background:linear-gradient(135deg,' + t.main + ' 50%,' + t.accent + ' 50%)"></span>' + t.name + '</button>').join('') + '</div>' : '') +
       (S.flash ? '<div class="flash" role="status">' + esc(S.flash) + '</div>' : '') + undoSave + saveCard() +
       (ev ? '<div class="hero"><div class="small strong">Left in Everyday ' + (ev.period === 'week' ? 'this week' : 'this month') + '</div><div class="huge' + (ev.left < 0 ? ' red' : '') + '">' + leftText(ev.left) + '</div><div class="small">' + P(ev.spent) + ' spent ' + (ev.period === 'week' ? 'this week' : 'this month') + '.' + esc(guide) + '</div></div>' : '') + stuffCard() +
@@ -1150,6 +1173,6 @@
     render();
   }
 
-  if (typeof module !== 'undefined' && module.exports) module.exports = { practiceApi: practiceApi, parseRemitly: parseRemitly, parseCsv: parseCsv, seqOf: seqOf, compute: compute, guessEnvelope: guessEnvelope, periodKey: periodKey, demoApi: demoApi, S: S, start: start, render: render, acts: acts };
+  if (typeof module !== 'undefined' && module.exports) module.exports = { greetParts: greetParts, practiceApi: practiceApi, parseRemitly: parseRemitly, parseCsv: parseCsv, seqOf: seqOf, compute: compute, guessEnvelope: guessEnvelope, periodKey: periodKey, demoApi: demoApi, S: S, start: start, render: render, acts: acts };
   if (typeof document !== 'undefined') { if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start(); }
 })();

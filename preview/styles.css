@@ -212,3 +212,5 @@ table.narrow{min-width:0}
 .demo.practice{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:6px 14px;background:#7A4B00;font-size:13px;padding:8px 12px}
 .demo.practice a{color:#FFF;font-weight:800;text-decoration:underline;min-height:32px;display:inline-flex;align-items:center}
 a.dbtn.alink{display:inline-flex;align-items:center;text-decoration:none}
+
+.binder h1.greet{font-size:26px;line-height:1.15;overflow-wrap:anywhere}
