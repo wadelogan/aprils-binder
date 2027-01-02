@@ -127,12 +127,12 @@
     const free = Math.max(0, r2(pool - reserved - pendingTotal));
     // One record a month, built from every entry: what was spent, sent and saved, and how each envelope and account moved.
     const openAt = {}; accounts.forEach((a) => { openAt[a.id] = new Date(a.opening_at).getTime(); });
-    const months = {}; const M = (k) => months[k] || (months[k] = { spent: {}, total: 0, sent: 0, savIn: 0, savOut: 0, savSpent: 0, writeoff: 0, env: {}, acct: {}, count: 0 });
+    const months = {}; const M = (k) => months[k] || (months[k] = { spent: {}, total: 0, sent: 0, savIn: 0, savOut: 0, savSpent: 0, writeoff: 0, env: {}, acct: {}, fill: {}, count: 0 });
     M(monthKey);
     live.forEach((e) => { const m = M(mOf(e)); const a = Number(e.amount); const at = new Date(e.occurred_at).getTime(); m.count++;
       const E = (id, x) => { if (id) m.env[id] = r2((m.env[id] || 0) + x); }; const A = (id, x) => { if (id && !(at < openAt[id])) m.acct[id] = r2((m.acct[id] || 0) + x); };
       if (e.kind === 'expense') { m.spent[e.envelope] = r2((m.spent[e.envelope] || 0) + a); m.total = r2(m.total + a); E(e.envelope, -a); A(e.account, -a); if (e.account === 'savings') m.savSpent = r2(m.savSpent + a); }
-      if (e.kind === 'stuff') E(e.envelope, a);
+      if (e.kind === 'stuff') { E(e.envelope, a); m.fill[e.envelope] = r2((m.fill[e.envelope] || 0) + a); }
       if (e.kind === 'env_move') { E(e.to_envelope, a); E(e.from_envelope, -a); }
       if (e.kind === 'money_in' || e.kind === 'send') { A(e.to_account, a); if (e.kind === 'send') m.sent = r2(m.sent + a); if (e.to_account === 'savings') m.savIn = r2(m.savIn + a); }
       if (e.kind === 'transfer') { A(e.to_account, a); A(e.from_account, -a); if (e.to_account === 'savings') m.savIn = r2(m.savIn + a); if (e.from_account === 'savings') m.savOut = r2(m.savOut + a); }
@@ -606,7 +606,7 @@
   function saveCard() {
     const c = S.c; const p = c.pendingSaves[c.pendingSaves.length - 1]; if (!p) return '';
     if (p.reward && cheerShowing()) return '';          // one thing at a time: the good news first, then the jar
-    if (p.reward && !S.saveLater) return '<div class="savecard"><div class="small strong">A little more for our jar</div><div class="big">' + P(p.amount) + ' ready to save</div>' +
+    if (p.reward && !S.saveLater) return '<div class="savecard reward"><img class="rewardjar" src="art/jar-front-v2.webp" alt=""><div class="small strong">A little more for our jar</div><div class="big">' + P(p.amount) + ' ready to save</div>' +
       '<div class="small">Because you had money left over in ' + esc(p.from) + ', ' + esc(c.next.thisName) + '\'s envelopes needed ' + P(p.amount) + ' less to fill. ' + esc(c.next.thisName) + ' is fully covered, so this extra can go into our savings jar.</div>' +
       '<div class="small strong">Your envelope balances stay the same.</div>' +
       '<div class="small">Open GoTyme and move ' + P(p.amount) + ' from Checking to Savings. Come back here when you are done.</div>' +
@@ -627,7 +627,9 @@
   function cheerCard() {
     const c = S.c; if (!cheerShowing()) return '';
     const from = monthLabel(prevMonthKey(c.monthKey)); const who = isAdmin() ? aprilName() : S.me.display_name;
-    return '<div class="card cheer" role="status"><div class="script">Look what you did, ' + esc(who) + '!</div><div class="small">You finished ' + esc(from) + ' with</div><div class="big">' + P(c.leftoverTotal) + ' left over</div>' +
+    S.cheerAt = S.cheerAt || Date.now(); const fresh = Date.now() - S.cheerAt < 2500;
+    const burst = fresh ? '<div class="burst" aria-hidden="true">' + [1, 5, 2, 6, 3, 5, 4, 6, 1, 2, 5, 3].map((b, i) => '<img src="art/cheer-bit-' + b + '.webp" alt="" style="left:' + (6 + (i * 37) % 88) + '%;width:' + (12 + (i * 7) % 12) + 'px;animation-delay:' + ((i * 90) % 500) + 'ms">').join('') + '</div>' : '';
+    return '<div class="card cheer" role="status">' + burst + '<img class="cheerribbon" src="art/cheer-ribbon.webp" alt=""><div class="script">Look what you did, ' + esc(who) + '!</div><div class="small">You finished ' + esc(from) + ' with</div><div class="big">' + P(c.leftoverTotal) + ' left over</div>' +
       c.leftovers.map((x) => '<div class="line"><span class="cheerenv"><img src="' + (ART[x.id] || ART.bills) + '" alt="">' + esc(x.name) + '</span><b>' + P(x.amount) + '</b></div>').join('') +
       '<div class="small strong">You gave ' + esc(c.next.thisName) + ' a little head start.</div><button class="btn primary" data-act="cheer-ok">Continue</button></div>';
   }
@@ -635,7 +637,8 @@
   // Months that are over, said simply: what was spent, and what was left.
   function pastMonthsCard() {
     const c = S.c; const keys = c.monthKeys.filter((k) => k < c.monthKey && c.months[k].count).slice(0, 6); if (!keys.length) return '';
-    return '<div class="card"><h2>Past months</h2>' + keys.map((k) => { const v = monthView(k); return '<div class="row"><div class="grow"><div class="rt">' + esc(monthLabel(k, true)) + '</div><div class="small">' + P(v.spent) + ' spent. Plan ' + whole(v.plan) + '.</div></div>' + (v.leftover > 0 ? '<b class="nowrap deep">' + P(v.leftover) + ' left over</b>' : '') + '</div>'; }).join('') + '</div>';
+    return '<div class="card"><h2>Past months</h2>' + keys.map((k) => { const v = monthView(k); return '<details class="pm"><summary><span class="grow"><span class="rt">' + esc(monthLabel(k, true)) + '</span><span class="small">' + P(v.spent) + ' spent. Plan ' + whole(v.plan) + '.</span></span>' + (v.leftover > 0 ? '<b class="nowrap deep">' + P(v.leftover) + ' left over</b>' : '') + '</summary>' +
+      v.envs.map((e) => '<div class="line"><span class="cheerenv"><img src="' + (ART[e.id] || ART.bills) + '" alt="">' + esc(e.name) + '</span><span class="small">' + P(e.spent) + ' spent' + (e.end > 0 && e.id !== 'bills' ? ', ' + P(e.end) + ' left' : '') + '</span></div>').join('') + '</details>'; }).join('') + '<div class="small">Tap a month to open it.</div></div>';
   }
 
   function nextCard() {
@@ -648,7 +651,7 @@
     const c = S.c; const ev = c.envs.find((v) => v.id === 'everyday');
     const daysLeft = c.next.dim - c.next.day + 1;
     const guide = ev && ev.period === 'month' && ev.left > 0 && daysLeft >= 7 && !c.queue.some((q) => q.id === 'everyday') ? ' That is about ' + whole(Math.floor(ev.left / (daysLeft / 7) / 50) * 50) + ' a week for the rest of ' + c.next.thisName + '.' : '';
-    const undoSave = S.lastSave && c.live.some((e) => e.id === S.lastSave) ? '<button class="textlink center" data-act="void-entry" data-id="' + S.lastSave + '"' + (S.busy ? ' disabled' : '') + '>Undo that move</button>' : '';
+    const undoSave = S.lastSave && c.live.some((e) => e.id === S.lastSave) ? '<button class="textlink center" data-act="void-entry" data-id="' + S.lastSave + '"' + (S.busy ? ' disabled' : '') + '>I have not moved it yet</button>' : '';
     const fromAdmin = S.data.log.filter((l) => S.admin && l.by === S.admin.id).slice(0, 4);
     const latest = c.live.slice(0, 3);
     const latestCard = latest.length ? '<div class="card list latest"><div class="line"><h2>Latest</h2><button class="textlink" data-act="tab" data-id="activity">See all</button></div>' + latest.map((e) => entryRow(e, c.tz)).join('') + '</div>' : '';
@@ -825,9 +828,9 @@
     return r2(plan);
   }
   function monthView(k) {
-    const c = S.c; const m = c.months[k] || { spent: {}, total: 0, sent: 0, savIn: 0, savOut: 0, savSpent: 0, writeoff: 0, env: {}, acct: {} };
+    const c = S.c; const m = c.months[k] || { spent: {}, total: 0, sent: 0, savIn: 0, savOut: 0, savSpent: 0, writeoff: 0, env: {}, acct: {}, fill: {} };
     const upTo = c.monthKeys.filter((x) => x <= k); const before = c.monthKeys.filter((x) => x < k);
-    const envs = c.envs.filter((v) => v.period !== 'event').map((v) => { const plan = planAt(v.id, k); const spent = m.spent[v.id] || 0; const end = r2(upTo.reduce((s, x) => s + (c.months[x].env[v.id] || 0), 0)); return { id: v.id, name: v.name, plan: plan, spent: spent, diff: r2(plan - spent), end: end }; });
+    const envs = c.envs.filter((v) => v.period !== 'event').map((v) => { const plan = planAt(v.id, k); const spent = m.spent[v.id] || 0; const end = r2(upTo.reduce((s, x) => s + (c.months[x].env[v.id] || 0), 0)); return { id: v.id, name: v.name, plan: plan, filled: r2((m.fill || {})[v.id] || 0), spent: spent, diff: r2(plan - spent), end: end }; });
     const evSpent = r2(Object.keys(m.spent).filter((id) => !envs.some((v) => v.id === id)).reduce((s, id) => s + m.spent[id], 0));
     const accounts = c.accounts.map((a) => { const started = periodKey(a.opening_at, 'month', c.tz) <= k; const open = r2(Number(a.opening) + before.reduce((s, x) => s + (c.months[x].acct[a.id] || 0), 0)); return { id: a.id, name: a.name, started: started, open: open, close: r2(open + (m.acct[a.id] || 0)) }; });
     const plan = r2(envs.reduce((s, v) => s + v.plan, 0)); const spent = r2(envs.reduce((s, v) => s + v.spent, 0));
@@ -840,10 +843,10 @@
     const line = (a, b) => '<div class="line"><span>' + a + '</span><b>' + b + '</b></div>';
     const past = keys.filter((x) => c.months[x].count).slice(0, 12).reverse();
     return '<section class="dcard" id="sec-months"><div class="line"><h2>Month by month</h2><span><label class="sr" for="month-pick">Month</label><select id="month-pick" class="dsel" data-change="month-pick">' + keys.map((x) => '<option value="' + x + '"' + (x === k ? ' selected' : '') + '>' + esc(monthLabel(x, true)) + (x === c.monthKey ? ', so far' : '') + '</option>').join('') + '</select></span></div>' +
-      '<div class="rsub">' + esc(monthLabel(k, true)) + (now ? ' so far. ' : '. ') + P(v.spent) + ' spent against a plan of ' + whole(v.plan) + ', ' + (diff >= 0 ? P(diff) + ' under.' : P(-diff) + ' over.') + ' Each month keeps the plan it had, even if you change the plan later.</div>' +
-      '<div class="tablewrap"><table class="narrow"><thead><tr><th>Envelope</th><th class="r">Plan</th><th class="r">Spent</th><th class="r">Difference</th><th class="r">In it at month end</th></tr></thead><tbody>' +
-      v.envs.map((e) => '<tr><td>' + esc(e.name) + '</td><td class="r">' + whole(e.plan) + '</td><td class="r">' + P(e.spent) + '</td><td class="r">' + (e.diff >= 0 ? P(e.diff) + ' under' : P(-e.diff) + ' over') + '</td><td class="r">' + (e.end < 0 ? P(-e.end) + ' over' : P(e.end)) + '</td></tr>').join('') +
-      '<tr><td><b>Total</b></td><td class="r"><b>' + whole(v.plan) + '</b></td><td class="r"><b>' + P(v.spent) + '</b></td><td class="r"><b>' + (diff >= 0 ? P(diff) + ' under' : P(-diff) + ' over') + '</b></td><td class="r"></td></tr></tbody></table></div>' +
+      '<div class="rsub">' + esc(monthLabel(k, true)) + (now ? ' so far. ' : '. ') + P(v.spent) + ' spent against a plan of ' + whole(v.plan) + ', ' + (diff >= 0 ? P(diff) + ' under.' : P(-diff) + ' over.') + ' Each month keeps the plan it had, even if you change the plan later. Filled is what was stuffed that month. Carried forward is what the envelope held when the month ended.</div>' +
+      '<div class="tablewrap"><table class="narrow"><thead><tr><th>Envelope</th><th class="r">Plan</th><th class="r">Filled</th><th class="r">Spent</th><th class="r">Plan less spent</th><th class="r">Carried forward</th></tr></thead><tbody>' +
+      v.envs.map((e) => '<tr><td>' + esc(e.name) + '</td><td class="r">' + whole(e.plan) + '</td><td class="r">' + P(e.filled) + '</td><td class="r">' + P(e.spent) + '</td><td class="r">' + (e.diff >= 0 ? P(e.diff) + ' under' : P(-e.diff) + ' over') + '</td><td class="r">' + (e.end < 0 ? P(-e.end) + ' over' : P(e.end)) + '</td></tr>').join('') +
+      '<tr><td><b>Total</b></td><td class="r"><b>' + whole(v.plan) + '</b></td><td class="r"><b>' + P(r2(v.envs.reduce((s, e) => s + e.filled, 0))) + '</b></td><td class="r"><b>' + P(v.spent) + '</b></td><td class="r"><b>' + (diff >= 0 ? P(diff) + ' under' : P(-diff) + ' over') + '</b></td><td class="r"></td></tr></tbody></table></div>' +
       '<div class="dgrid flat"><div><h3>Money in and out</h3>' + line('You sent', P(m.sent) + (usd ? ', $' + usd.toLocaleString('en-US', { minimumFractionDigits: 2 }) + ' through Remitly' : '')) + line('Into savings', P(m.savIn)) + line('Moved out of savings to her other accounts', P(m.savOut)) + (m.savSpent ? line('Spent straight from savings', P(m.savSpent)) : '') + (v.evSpent ? line('Event spending, outside the plan', P(v.evSpent)) : '') + (m.writeoff ? line('Written off after a balance check', P(m.writeoff)) : '') +
       '<div class="rsub">Moving money between her own accounts is not spending, so it is listed apart.</div></div>' +
       '<div><h3>Accounts, start to end of the month</h3>' + v.accounts.filter((a) => a.started).map((a) => line(esc(a.name), P(a.open) + ' to ' + P(a.close))).join('') + (v.accounts.some((a) => !a.started) ? '<div class="rsub">Accounts added after this month are left out.</div>' : '') + '</div></div>' +
@@ -940,7 +943,7 @@
     const planCards = envOpts.map((v) => '<div class="plancard"><img src="' + (ART[v.id] || ART.bills) + '" alt=""><div class="rkind">' + esc(v.name.toUpperCase()) + '</div><div class="rtitle">' + (v.id === 'bills' ? P(billsSum) : whole(v.monthPlan)) + '</div><div class="rsub">' + (v.id === 'bills' ? c.bills.length + (c.bills.length === 1 ? ' bill' : ' bills') + ' on the list.' : esc(v.hint || 'Each month') + '.' + (v.period === 'week' ? ' ' + whole(v.plan) + ' a week.' : '')) + '</div></div>').join('') +
       (evEnv ? '<div class="plancard"><img src="' + ART.events + '" alt=""><div class="rkind">EVENTS</div><div class="rtitle">When you approve one</div><div class="rsub">Outside the monthly plan. Sent only for an event you approve.</div></div>' : '');
     const nextPlan = c.next.need ? '<section class="dcard" id="sec-next"><h2>' + esc(c.next.name) + ' plan</h2><div class="rsub">' + P(c.next.need) + ' for the month' + (usdNeed ? ', about $' + usdNeed.toLocaleString('en-US') + ' at the rate on your last Remitly send' : '') + ', plus event money when you approve one.</div><div class="plancards">' + planCards + '</div><div class="rsub">' + (c.next.ready ? esc(c.next.name) + ' is ready. The money is set aside.' : P(c.next.have) + ' is set aside so far, ' + c.next.pct + '% ready. ' + P(c.perSend) + ' a week has it ready by ' + esc(c.next.name) + ' 1.') + ' To change an amount, use Change plan under Plan against actual.</div></section>' : '';
-    const navItems = [['sec-top', 'Overview'], ['sec-review', 'Your attention'], ['sec-send', 'Send money'], ['sec-next', c.next.name + ' plan'], ['sec-plan', 'Plan against actual'], ['sec-savings', 'Savings and balances'], ['sec-months', 'Month by month'], ['sec-sends', 'Sends'], ['sec-history', 'Last year'], ['sec-activity', 'Activity']].filter((x) => (x[0] !== 'sec-next' || nextPlan) && (x[0] !== 'sec-history' || (S.data.history || []).some((h) => ['Needs', 'Wants', 'Extra', 'Planned'].indexOf(h.category) >= 0)));
+    const navItems = [['sec-top', 'Overview'], ['sec-review', 'Your attention'], ['sec-send', 'Send money'], ['sec-next', c.next.name + ' plan'], ['sec-plan', 'Plan against actual'], ['sec-savings', 'Savings and balances'], ['sec-months', 'Month by month'], ['sec-sends', 'Sends'], ['sec-history', 'Last year'], ['sec-activity', 'Activity'], ['sec-tools', 'Your tools']].filter((x) => (x[0] !== 'sec-next' || nextPlan) && (x[0] !== 'sec-history' || (S.data.history || []).some((h) => ['Needs', 'Wants', 'Extra', 'Planned'].indexOf(h.category) >= 0)));
     const nav = '<nav class="dnav" aria-label="Dashboard sections"><div class="dnavbrand"><b>April\'s Binder</b><span>FAMILY MONEY</span></div>' + navItems.map((x) => '<button data-act="jump" data-id="' + x[0] + '">' + esc(x[1]) + (x[0] === 'sec-review' && items.length ? '<span class="badge">' + items.length + '</span>' : '') + '</button>').join('') + '</nav>';
     const sp = splitFor(num(S.send.amount) || 0); const planShown = S.send.touched ? S.send.plan : (num(S.send.amount) ? String(sp.plan) : '');
     const sendCard = '<section class="dcard" id="sec-send"><h2>Send money</h2><div class="rsub">Log a send once Remitly shows it as delivered, so the app never counts money that has not arrived. It lands in GoTyme Checking.</div>' +
@@ -1007,7 +1010,8 @@
       '<div class="dstack" id="sec-savings">' + savings + '<section class="dcard"><h2>Account balances</h2>' + c.accounts.map((a) => '<div class="line"><span class="balname">' + esc(a.name) + '<span class="rsub blk">' + esc(countedLine(a)) + '</span></span><b>' + P(a.balance) + '</b></div>').join('') + '<div class="line top"><b>Total</b><b>' + P(total) + '</b></div><div class="rsub">Starting balances plus every entry since. Nothing here is typed over. A date appears when ' + esc(aprilName()) + ' counts that account in her balance check.</div></section></div></div>' +
       monthsCard() + sendsCard + histCard +
       '<section class="dcard" id="sec-activity"><h2>Recent activity</h2>' + (recent ? '<div class="tablewrap"><table><thead><tr><th>When</th><th>What</th><th class="r">Amount</th><th>Envelope</th><th>Account</th></tr></thead><tbody>' + recent + '</tbody></table></div><div class="rsub">Changing an envelope here moves the expense and tells ' + esc(aprilName()) + ' you moved it.</div>' : '<div class="rsub">No entries yet.</div>') + '</section>' +
-      '<section class="dcard"><h2>Change log, visible to ' + esc(aprilName()) + '</h2>' + (S.data.log.length ? S.data.log.slice(0, 15).map((l) => '<div class="line"><span>' + esc(l.text) + '</span><span class="rsub nowrap">' + esc(when(l.at, tz)) + '</span></div>').join('') : '<div class="rsub">Nothing yet.</div>') + '</section></div></div>';
+      '<section class="dcard"><h2>Change log, visible to ' + esc(aprilName()) + '</h2>' + (S.data.log.length ? S.data.log.slice(0, 15).map((l) => '<div class="line"><span>' + esc(l.text) + '</span><span class="rsub nowrap">' + esc(when(l.at, tz)) + '</span></div>').join('') : '<div class="rsub">Nothing yet.</div>') + '</section>' +
+      '<section class="dcard" id="sec-tools"><h2>Your tools</h2><div class="rsub">Places to look around without touching anything. None of these save, and ' + esc(aprilName()) + ' never sees them.</div><div class="dacts"><a class="dbtn alink" href="?practice">Practice mode, your numbers</a><a class="dbtn alink" href="preview/">Preview of the next version</a><a class="dbtn alink" href="?demo=april" target="_blank" rel="noopener">Demo, her side</a><a class="dbtn alink" href="?demo=daddy" target="_blank" rel="noopener">Demo, your side</a><a class="dbtn alink" href="preview/?demo=april" target="_blank" rel="noopener">Preview demo, her side</a><a class="dbtn alink" href="preview/?demo=daddy" target="_blank" rel="noopener">Preview demo, your side</a></div></section></div></div>';
   }
 
   // ---------- drawing ----------
@@ -1183,7 +1187,7 @@
       run(async () => {
         await refresh(); const still = S.c.pendingSaves.find(same); if (!still) return;      // already recorded on another device
         const en = await S.api.addEntry({ id: uuid(), kind: 'transfer', amount: still.amount, from_account: 'bank', to_account: dest, note: dest === 'overflow' ? 'To Overflow' : 'To the savings jar', meta: p.reward ? { reward: p.reward } : { send_id: p.id } });
-        flip(4); await refresh(); S.lastSave = en.id; S.lastOver = dest === 'overflow'; S.saveLater = false; S.flash = P(still.amount) + (dest === 'overflow' ? ' is in Overflow.' : ' is in your savings jar.');
+        flip(4); await refresh(); S.lastSave = en.id; S.lastOver = dest === 'overflow'; S.saveLater = false; S.flash = P(still.amount) + (dest === 'overflow' ? ' is in Overflow.' : ' is in our jar.'); if (dest === 'savings') S.flash = 'You added ' + P(still.amount) + ' to our jar! We are a little closer to our goal.';
         if (dest === 'savings') setTimeout(() => { const j = document.querySelector('.jar'); if (j && j.scrollIntoView) j.scrollIntoView({ block: 'center', behavior: 'smooth' }); }, 80);
       });
     },

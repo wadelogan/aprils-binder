@@ -269,3 +269,10 @@ table.sends select.need{border-color:#9A4A14;background:#FFF6E6;color:#5C3A12;fo
 .dsel{min-height:44px;border:1px solid #C9D0C6;border-radius:12px;padding:0 10px;font-size:14px;font-weight:700;background:#FFF;color:#0F1E2C}
 .cheerenv{display:inline-flex;align-items:center;gap:10px}.cheerenv img{width:44px;height:30px;object-fit:contain}
 .dcard.scen{border-style:dashed;background:#FBFCF9}
+.card.cheer{position:relative;overflow:hidden;align-items:stretch}.card.cheer .line{align-items:center}.card.cheer .line b{line-height:1}
+.cheerribbon{display:block;width:min(100%,360px);height:auto;margin:-4px auto 2px}
+.savecard.reward{position:relative}.rewardjar{position:absolute;top:12px;right:14px;width:46px;height:58px;object-fit:contain}.savecard.reward>.small.strong,.savecard.reward>.big{padding-right:58px}
+.burst{position:absolute;inset:0;pointer-events:none}.burst img{position:absolute;top:-24px;height:auto;opacity:0}
+@media (prefers-reduced-motion: no-preference){.burst img{animation:cheerfall 1.9s ease-out both}@keyframes cheerfall{0%{opacity:0;transform:translateY(0) rotate(0)}12%{opacity:1}75%{opacity:1}100%{opacity:0;transform:translateY(260px) rotate(200deg)}}}
+details.pm{border-top:1px solid var(--line,#E4E7DF);padding:8px 0}details.pm:first-of-type{border-top:0}details.pm summary{display:flex;align-items:center;gap:10px;min-height:44px;cursor:pointer;list-style:none}details.pm summary::-webkit-details-marker{display:none}details.pm summary .grow{display:flex;flex-direction:column}details.pm .line{padding:4px 0;align-items:center}
+.card.cheer{flex:none}details.pm summary{color:inherit;font-size:inherit;font-weight:inherit;padding:0}
