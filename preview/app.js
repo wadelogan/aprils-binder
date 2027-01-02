@@ -144,16 +144,18 @@
     let rest = free; const alloc = {};
     needs.forEach((n) => { const give = Math.min(rest, n.need); if (give > 0) { alloc[n.id] = r2((alloc[n.id] || 0) + give); rest = r2(rest - give); } });
     const queue = envs.filter((v) => alloc[v.id] >= 50).map((v) => { const notes = Math.floor(alloc[v.id] / 50) * 50; return { id: v.id, notes: notes, coins: r2(alloc[v.id] - notes), total: alloc[v.id] }; });
-    const spare = r2(pool - reserved - pendingTotal - monthLeft);
+    // Use the true difference, not the figure clamped at zero: if envelopes hold more than Checking and Cash, that gap is part of what is short.
+    const spare = r2((spendable - inEnvelopes) - reserved - pendingTotal - monthLeft);
     const billsTotal = r2(bills.reduce((s, b) => s + Number(b.amount), 0));
     const nextNeed = r2(billsTotal + envs.filter((v) => v.id !== 'bills' && v.period !== 'event').reduce((s, v) => s + v.monthPlan, 0));
     const nextHave = r2(Math.max(0, Math.min(nextNeed, spare)));
     const MONTHS = MONTH_NAMES;
-    const sendsLeft = weeksAfter + 1;                       // one send a week on today's weekday, this one included
+    const sentToday = live.some((e) => { if (e.kind !== 'send' || e.event_id || /^For /.test(e.note || '')) return false; const x = tzParts(new Date(e.occurred_at), tz); return x.y === tp.y && x.m === tp.m && x.d === tp.d; });
+    const sendsLeft = Math.max(1, weeksAfter + (sentToday ? 0 : 1));      // one send a week on today's weekday; today's counts only if it has not been logged yet
     // Anything this month still lacks comes first and in full. Next month is spread over the sends that are left.
     const perSend = Math.ceil((Math.max(0, -spare) + Math.max(0, nextNeed - Math.max(0, spare)) / sendsLeft) / 50) * 50;
     const next = { name: MONTHS[tp.m % 12], thisName: MONTHS[tp.m - 1], need: nextNeed, have: nextHave, left: r2(nextNeed - nextHave), pct: nextNeed ? Math.round(nextHave / nextNeed * 100) : 0, ready: nextNeed > 0 && nextHave >= nextNeed, dim: dim, day: tp.d };
-    return { tz: tz, envs: envs, accounts: accounts, bills: bills, live: live, pool: free, needs: needs, weekNeed: weekNeed, suggestSend: Math.max(0, Math.ceil((weekNeed - free) / 50) * 50), queue: queue, events: events, activeEvent: activeEvent, pendingSaves: pendingSaves, pendingTotal: pendingTotal, pendingSav: pendingSav, unbacked: unbacked, monthKey: monthKey, months: months, monthKeys: monthKeys, leftovers: leftovers, leftoverTotal: leftoverTotal, reward: reward, spare: spare, next: next, perSend: perSend, sendsLeft: sendsLeft };
+    return { tz: tz, envs: envs, accounts: accounts, bills: bills, live: live, pool: free, needs: needs, weekNeed: weekNeed, suggestSend: Math.max(0, Math.ceil((weekNeed - free) / 50) * 50), queue: queue, events: events, activeEvent: activeEvent, pendingSaves: pendingSaves, pendingTotal: pendingTotal, pendingSav: pendingSav, unbacked: unbacked, monthKey: monthKey, months: months, monthKeys: monthKeys, leftovers: leftovers, leftoverTotal: leftoverTotal, reward: reward, spare: spare, next: next, perSend: perSend, sendsLeft: sendsLeft, sentToday: sentToday, queueTotal: r2(queue.reduce((s, q) => s + q.total, 0)) };
   }
 
   function seqOf(amount) {
@@ -835,6 +837,7 @@
     return { amount: v, plan: sp.plan, savings: sp.savings, overflow: sp.overflow };
   }
   function sendSavText() {
+    const evP = S.c.events.find((e) => e.id === S.send.purpose && e.status === 'approved'); if (evP) return (num(S.send.amount) > 0 ? P(num(S.send.amount)) : 'All of it') + ' is for ' + evP.name + '. None of it goes to the plan or the jar.';
     const x = sendParts(); if (!(x.amount > 0)) return 'The rest goes to her savings jar.';
     const bits = []; if (x.savings > 0) bits.push('To her savings jar: ' + P(x.savings)); if (x.overflow > 0) bits.push('To Overflow: ' + P(x.overflow) + (x.savings > 0 ? ', because that fills the jar' : ', because the jar is full'));
     return bits.length ? bits.join('. ') : 'All of it goes to the plan.';
@@ -848,13 +851,13 @@
   function barChart(items, plan, name) {
     const max = Math.max.apply(null, items.map((x) => x.value).concat([plan || 0, 1])) * 1.12;
     const peak = items.reduce((a, x) => (x.value > a.value ? x : a), items[0]); const anyEv = items.some((x) => x.mark);
-    const cols = items.map((x, i) => { const h = x.value / max * 100; const diff = plan ? r2(x.value - plan) : 0;
-      const tip = x.label + ': ' + P(x.value) + (plan && x.value ? (diff > 0 ? ', ' + P(diff) + ' over the plan' : ', ' + P(-diff) + ' under the plan') : '') + (x.event > 0 ? ', ' + P(x.event) + ' of it for events' : (x.mark ? ', a month with an event' : ''));
+    const cols = items.map((x, i) => { const h = x.value / max * 100; const reg = r2(x.value - (x.event || 0)); const diff = plan ? r2(reg - plan) : 0;
+      const tip = x.label + ': ' + P(x.value) + (x.event > 0 ? ', ' + P(x.event) + ' of it for events' : (x.mark ? ', a month with an event' : '')) + (plan && x.value ? (diff > 0 ? ', ' + (x.event > 0 ? 'regular money ' : '') + P(diff) + ' over the plan' : ', ' + (x.event > 0 ? 'regular money ' : '') + P(-diff) + ' under the plan') : '');
       return '<button type="button" class="col' + (i > items.length / 2 ? ' right' : '') + '" aria-label="' + esc(tip) + '"><span class="tip" style="bottom:calc(' + h.toFixed(1) + '% + 8px)">' + esc(tip) + '</span>' + (x === peak || i === items.length - 1 ? '<span class="val" style="bottom:calc(' + h.toFixed(1) + '% + 4px)">' + short(x.value) + '</span>' : '') + '<i style="height:' + h.toFixed(1) + '%"></i></button>'; }).join('');
     const line = plan ? '<div class="planline" style="bottom:' + (plan / max * 100).toFixed(1) + '%"><span>Plan ' + whole(plan) + '</span></div>' : '';
     return '<div class="chart" role="group" aria-label="' + esc(name) + '">' + line + cols + '</div><div class="xlab" aria-hidden="true">' + items.map((x) => '<span>' + esc(x.label.slice(0, 3)) + (x.mark ? '<i class="evdot"></i>' : '') + '</span>').join('') + '</div>' +
       (anyEv ? '<div class="rsub evkey"><i class="evdot"></i>A gold dot marks a month with event money.</div>' : '') +
-      '<details><summary>Show as a table</summary><div class="tablewrap"><table class="narrow"><thead><tr><th>Month</th><th class="r">Amount</th>' + (plan ? '<th class="r">Against the plan</th>' : '') + (anyEv ? '<th class="r">For events</th>' : '') + '</tr></thead><tbody>' + items.map((x) => '<tr><td>' + esc(x.label) + '</td><td class="r">' + P(x.value) + '</td>' + (plan ? '<td class="r">' + (x.value ? (x.value > plan ? P(x.value - plan) + ' over' : P(plan - x.value) + ' under') : '') + '</td>' : '') + (anyEv ? '<td class="r">' + (x.event > 0 ? P(x.event) : (x.mark ? 'Yes' : '')) + '</td>' : '') + '</tr>').join('') + '</tbody></table></div></details>';
+      '<details><summary>Show as a table</summary><div class="tablewrap"><table class="narrow"><thead><tr><th>Month</th><th class="r">Amount</th>' + (anyEv ? '<th class="r">For events</th><th class="r">Regular money</th>' : '') + (plan ? '<th class="r">' + (anyEv ? 'Regular money against the plan' : 'Against the plan') + '</th>' : '') + '</tr></thead><tbody>' + items.map((x) => '<tr><td>' + esc(x.label) + '</td><td class="r">' + P(x.value) + '</td>' + (anyEv ? '<td class="r">' + (x.event > 0 ? P(x.event) : (x.mark ? 'Yes' : '')) + '</td><td class="r">' + P(r2(x.value - (x.event || 0))) + '</td>' : '') + (plan ? '<td class="r">' + (x.value ? (r2(x.value - (x.event || 0)) > plan ? P(r2(x.value - (x.event || 0) - plan)) + ' over' : P(r2(plan - x.value + (x.event || 0))) + ' under') : '') + '</td>' : '') + '</tr>').join('') + '</tbody></table></div></details>';
   }
 
   // The plan an envelope had at the end of a given month. Plan changes are logged, so an old month keeps its own plan.
@@ -879,8 +882,8 @@
     const line = (a, b) => '<div class="line"><span>' + a + '</span><b>' + b + '</b></div>';
     const past = keys.filter((x) => c.months[x].count).slice(0, 12).reverse();
     return '<section class="dcard" id="sec-months"><div class="line"><h2>Month by month</h2><span><label class="sr" for="month-pick">Month</label><select id="month-pick" class="dsel" data-change="month-pick">' + keys.map((x) => '<option value="' + x + '"' + (x === k ? ' selected' : '') + '>' + esc(monthLabel(x, true)) + (x === c.monthKey ? ', so far' : '') + '</option>').join('') + '</select></span></div>' +
-      '<div class="rsub">' + esc(monthLabel(k, true)) + (now ? ' so far. ' : '. ') + P(v.spent) + ' spent against a plan of ' + whole(v.plan) + ', ' + (diff >= 0 ? P(diff) + ' under.' : P(-diff) + ' over.') + ' Each month keeps the plan it had, even if you change the plan later. Filled is what was stuffed that month. Carried forward is what the envelope held when the month ended.</div>' +
-      '<div class="tablewrap"><table class="narrow"><thead><tr><th>Envelope</th><th class="r">Plan</th><th class="r">Filled</th><th class="r">Spent</th><th class="r">Plan less spent</th><th class="r">Carried forward</th></tr></thead><tbody>' +
+      '<div class="rsub">' + esc(monthLabel(k, true)) + (now ? ' so far. ' : '. ') + P(v.spent) + ' spent against a plan of ' + whole(v.plan) + ', ' + (diff >= 0 ? P(diff) + ' under.' : P(-diff) + ' over.') + ' Each month keeps the plan it had, even if you change the plan later. Filled is what was stuffed that month.' + (now ? '' : ' Carried forward is what the envelope held when the month ended.') + '</div>' +
+      '<div class="tablewrap"><table class="narrow"><thead><tr><th>Envelope</th><th class="r">Plan</th><th class="r">Filled</th><th class="r">Spent</th><th class="r">Plan less spent</th><th class="r">' + (now ? 'In envelope now' : 'Carried forward') + '</th></tr></thead><tbody>' +
       v.envs.map((e) => '<tr><td>' + esc(e.name) + '</td><td class="r">' + whole(e.plan) + '</td><td class="r">' + P(e.filled) + '</td><td class="r">' + P(e.spent) + '</td><td class="r">' + (e.diff >= 0 ? P(e.diff) + ' under' : P(-e.diff) + ' over') + '</td><td class="r">' + (e.end < 0 ? P(-e.end) + ' over' : P(e.end)) + '</td></tr>').join('') +
       '<tr><td><b>Total</b></td><td class="r"><b>' + whole(v.plan) + '</b></td><td class="r"><b>' + P(r2(v.envs.reduce((s, e) => s + e.filled, 0))) + '</b></td><td class="r"><b>' + P(v.spent) + '</b></td><td class="r"><b>' + (diff >= 0 ? P(diff) + ' under' : P(-diff) + ' over') + '</b></td><td class="r"></td></tr></tbody></table></div>' +
       '<div class="dgrid flat"><div><h3>Money in and out</h3>' + line('You sent', P(m.sent) + (usd ? ', $' + usd.toLocaleString('en-US', { minimumFractionDigits: 2 }) + ' through Remitly' : '')) + line('Into savings', P(m.savIn)) + line('Moved out of savings to her other accounts', P(m.savOut)) + (m.savSpent ? line('Spent straight from savings', P(m.savSpent)) : '') + (v.evSpent ? line('Event spending, outside the plan', P(v.evSpent)) : '') + (m.writeoff ? line('Written off after a balance check', P(m.writeoff)) : '') +
@@ -893,9 +896,35 @@
   const SCENARIOS = [['leftover', 'New month, money left over', 'Her celebration card, then the offer for the savings jar.'], ['over', 'New month, Everyday overspent', 'Everyday starts the month short, and it shows under Your attention.'], ['send', 'A send arrives', 'Her card that splits a send between the plan and the jar.'], ['full', 'The jar is full', 'A send once savings has reached the goal, so the extra goes to Overflow.']];
   function scenarioCard() {
     if (!S.api || !S.api.demo) return '';
-    return '<section class="dcard scen"><h2>Try a moment</h2><div class="rsub">Only in practice mode. Each button sets up a moment that is rare in real life so you can see its screens. Nothing is saved, and reloading the page clears it. They stack, so reload between two if you want a clean start.</div><div class="rgrid">' +
+    return '<section class="dcard scen"><details' + (S.scenNote ? ' open' : '') + '><summary>Try a moment: set up a rare situation to look at its screens</summary><div class="rsub">Only in practice mode. Each button sets up a moment that is rare in real life so you can see its screens. Nothing is saved, and reloading the page clears it. They stack, so reload between two if you want a clean start.</div><div class="rgrid">' +
       SCENARIOS.map((s) => '<div class="ritem"><div class="rtitle sm">' + s[1] + '</div><div class="rsub">' + s[2] + '</div><div class="ropts"><button class="dbtn primary" data-act="scenario" data-id="' + s[0] + '"' + (S.busy ? ' disabled' : '') + '>Set it up</button></div></div>').join('') + '</div>' +
-      (S.scenNote ? '<div class="okline" role="status">' + esc(S.scenNote) + '</div>' : '') + '</section>';
+      (S.scenNote ? '<div class="okline" role="status">' + esc(S.scenNote) + '</div>' : '') + '</details></section>';
+  }
+
+  // What undoing the last send would touch: moves April recorded for it, an event it paid for, and envelopes filled from it.
+  function undoSendView() {
+    const c = S.c; const e = S.undoSend && c.live.find((x) => x.id === S.undoSend.id && x.kind === 'send'); if (!e) return null;
+    const links = c.live.filter((x) => x.kind === 'transfer' && x.meta && x.meta.send_id === e.id); const moved = r2(links.reduce((s, x) => s + Number(x.amount), 0));
+    const evName = /^For /.test(e.note || '') ? String(e.note).slice(4) : ''; const ev = c.events.find((x) => (e.event_id && x.id === e.event_id) || (!e.event_id && evName && x.name === evName && (x.status === 'funded' || x.status === 'stuffed'))) || null;
+    const bank = c.accounts.find((a) => a.id === 'bank'); const cash = c.accounts.find((a) => a.id === 'cash'); const inEnv = r2(c.envs.reduce((s, v) => s + Math.max(0, v.left), 0));
+    const bankOnly = r2((bank ? bank.balance : 0) - Number(e.amount)); const bankBoth = r2(bankOnly + links.filter((x) => x.from_account === 'bank').reduce((s, x) => s + Number(x.amount), 0));
+    const gap = (b) => Math.max(0, r2(inEnv - b - (cash ? cash.balance : 0)));
+    return { e: e, links: links, moved: moved, ev: ev, blocked: !!(ev && ev.status === 'stuffed'), bankOnly: bankOnly, bankBoth: bankBoth, onlyNegative: bankOnly < 0, bothNegative: bankBoth < 0, gapOnly: gap(bankOnly), gapBoth: gap(bankBoth) };
+  }
+  function undoSendPanel() {
+    const u = undoSendView(); if (!u) return ''; const c = S.c; const who = esc(aprilName());
+    let body = '<div class="rtitle sm">Undo the ' + P(u.e.amount) + ' send logged ' + esc(when(u.e.occurred_at, c.tz)) + '?</div><div class="rsub">Use this only if the send was logged by mistake. It changes the app\'s record, not the bank.</div>';
+    if (u.blocked) return '<div class="undobox" role="alertdialog" aria-label="Undo last send">' + body + '<div class="rsub warn">The money for ' + esc(u.ev.name) + ' is already in her Events envelope, so this send cannot be undone in one step. Sort out the event first.</div><div class="dacts"><button class="dbtn" data-act="undo-send-cancel">Close</button></div></div>';
+    if (u.ev) body += '<div class="rsub">' + esc(u.ev.name) + ' goes back to approved and waiting for its money. ' + who + ' will not be able to fill it until you log the send again.</div>';
+    const gapLine = (g) => (g >= 1 ? ' Her envelopes would then hold ' + P(g) + ' more than Checking and Cash, because money from this send is already in them.' : '');
+    if (u.moved > 0) {
+      body += '<div class="rsub">' + who + ' has already recorded moving ' + P(u.moved) + ' of it out of Checking.</div>' +
+        '<div class="line"><span>Undo the send and that move. Checking would be ' + P(u.bankBoth) + '.' + gapLine(u.gapBoth) + '</span><button class="dbtn primary" data-act="undo-send-go" data-how="both"' + (S.busy || u.bothNegative ? ' disabled' : '') + '>Undo both</button></div>' +
+        '<div class="line"><span>Undo only the send, because she did move that money at the bank. Checking would be ' + P(u.bankOnly) + '.' + (u.onlyNegative ? ' That is below zero, which cannot match the bank, so this choice is off.' : gapLine(u.gapOnly)) + '</span><button class="dbtn" data-act="undo-send-go" data-how="only"' + (S.busy || u.onlyNegative ? ' disabled' : '') + '>Undo only the send</button></div>';
+    } else {
+      body += '<div class="line"><span>Checking would be ' + P(u.bankOnly) + '.' + (u.onlyNegative ? ' That is below zero, which cannot match the bank. Check what has been spent or moved since.' : gapLine(u.gapOnly)) + '</span><button class="dbtn primary" data-act="undo-send-go" data-how="only"' + (S.busy || u.onlyNegative ? ' disabled' : '') + '>Undo the send</button></div>';
+    }
+    return '<div class="undobox" role="alertdialog" aria-label="Undo last send">' + body + '<div class="dacts"><button class="dbtn" data-act="undo-send-cancel">Keep the send</button></div></div>';
   }
 
   function dashScreen() {
@@ -910,7 +939,8 @@
     const overs = envOpts.filter((v) => v.everStuffed && v.left < 0);
     const envOver = overs.map((v) => '<div class="ritem"><div class="rkind"><span class="dot" style="background:#B5471B"></span>ENVELOPE OVER</div><div class="rtitle">' + esc(v.name) + ' is ' + P(-v.left) + ' over</div><div class="rsub">The extra came out of money that was not in an envelope yet. To give this envelope more every ' + (v.period === 'week' ? 'week' : 'month') + ', change its plan under Plan against actual.</div><div class="ropts">' + (v.id !== 'extras' && extras && extras.left >= -v.left ? '<button class="dbtn primary" data-act="env-extras" data-id="' + v.id + '" data-amt="' + (-v.left) + '">Take it from Extras</button>' : '') + '<button class="dbtn" data-act="env-cover" data-id="' + v.id + '" data-amt="' + (-v.left) + '">Cover it this once</button></div></div>');
     const gaps = S.data.requests.filter((r) => r.kind === 'gap' && r.status === 'open').map((r) => { const shortBy = r.payload && r.payload.d < 0;
-      return '<div class="ritem"><div class="rkind"><span class="dot" style="background:#B5471B"></span>BALANCE GAP</div><div class="rtitle">' + esc(r.title) + '</div><div class="rsub">Counted ' + P(r.payload.counted) + ' on ' + esc(when(r.created_at, tz)) + '. The app had ' + P(r.payload.expected) + '. No balance has changed.' + (r.answer_note ? ' ' + esc(r.answer_note) + '.' : '') + '</div><div class="ropts"><button class="dbtn primary" data-act="answer" data-id="' + r.id + '" data-status="talk">Ask about it</button>' + (shortBy ? '<button class="dbtn" data-act="gap-fix" data-id="' + r.id + '" data-how="expense">Add the missing expense</button>' : '') + '<button class="dbtn" data-act="gap-fix" data-id="' + r.id + '" data-how="writeoff">Write it off</button></div></div>'; });
+      return '<div class="ritem"><div class="rkind"><span class="dot" style="background:#B5471B"></span>BALANCE GAP</div><div class="rtitle">' + esc(r.title) + '</div><div class="rsub">Counted ' + P(r.payload.counted) + ' on ' + esc(when(r.created_at, tz)) + '. The app had ' + P(r.payload.expected) + '. No balance has changed.' + (r.answer_note ? ' ' + esc(r.answer_note) + '.' : '') + '</div><div class="ropts"><button class="dbtn primary" data-act="answer" data-id="' + r.id + '" data-status="talk">Ask about it</button>' + (shortBy ? '<button class="dbtn" data-act="gap-form" data-id="' + r.id + '">Add the missing expense</button>' : '') + '<button class="dbtn" data-act="gap-fix" data-id="' + r.id + '" data-how="writeoff">' + (shortBy ? 'Write it off' : 'Adjust the balance up') + '</button></div>' +
+        (S.gapForm && S.gapForm.id === r.id ? '<div class="sendform gapform"><label for="gap-name">What was the ' + P(Math.abs(r.payload.d)) + ' for?</label><input id="gap-name" type="text" maxlength="60" placeholder="Taxi, lunch" value="' + esc(S.gapForm.name) + '" data-bind="gapForm.name"><label for="gap-env">Which envelope paid</label><select id="gap-env" data-bind="gapForm.env">' + envOpts.map((v) => '<option value="' + v.id + '"' + (S.gapForm.env === v.id ? ' selected' : '') + '>' + esc(v.name) + '</option>').join('') + '</select>' + (S.gapForm.err ? '<div class="err" role="alert">' + esc(S.gapForm.err) + '</div>' : '') + '<button class="dbtn primary" data-act="gap-fix" data-id="' + r.id + '" data-how="expense"' + (S.busy ? ' disabled' : '') + '>Save the expense</button><button class="dbtn" data-act="gap-form-cancel">Cancel</button></div>' : '') + '</div>'; });
     const items = evAsk.concat(evOver, envOver, gaps, unsure.map((e) => '<div class="ritem"><div class="rkind"><span class="dot" style="background:#D9A441"></span>NOT SURE EXPENSE</div><div class="rtitle">' + esc(e.note || 'No note') + ', ' + P(e.amount) + '</div><div class="rsub">Added ' + esc(when(e.occurred_at, tz)) + '. It sits in ' + esc(envName(e.envelope)) + ' for now.</div><div class="ropts">' + envOpts.map((v) => '<button class="dbtn" data-act="sort-entry" data-id="' + e.id + '" data-env="' + v.id + '">Put in ' + esc(v.name) + '</button>').join('') + '</div></div>')
       , open.filter((r) => r.kind !== 'gap').map((r) => {
         const kind = r.kind === 'move' ? 'MOVE NEEDS YOUR OK' : (r.kind === 'extra' ? 'EXTRA REQUEST' : 'REQUEST');
@@ -948,7 +978,7 @@
       '<div class="herostats">' + (c.spare < 0 ? '<div><span>Still needed for ' + esc(c.next.thisName) + '</span><b>' + P(-c.spare) + '</b></div>' : (c.next.ready ? '<div><span>Next send for the plan</span><b>None needed</b></div>' : '<div><span>Each week for ' + esc(c.next.name) + '</span><b>' + P(c.perSend) + '</b></div>')) +
       '<div><span>' + esc(c.next.name) + ' readiness</span><b>' + (c.next.ready ? 'Ready' : c.next.pct + '%') + '</b><span>' + P(c.next.have) + ' of ' + P(c.next.need) + '</span></div>' +
       (savH ? '<div><span>Savings</span><b>' + P(savH.balance) + '</b><span>' + Math.round(Math.min(1, savH.balance / goalH) * 100) + '% of the goal</span></div>' : '') +
-      '<div><span>Sent this month</span><b>' + P(sentM) + '</b></div><div><span>Ready to stuff now</span><b>' + P(c.pool) + '</b></div><div><span>' + (beyond > 0 ? 'Spent beyond what you sent' : 'Sent beyond what was spent') + '</span><b>' + P(Math.abs(beyond)) + '</b></div></div></section>';
+      '<div><span>Sent this month</span><b>' + P(sentM) + '</b></div><div><span>Ready to stuff today</span><b>' + P(c.queueTotal) + '</b><span>' + (c.queueTotal > 0 ? 'Waiting in her binder' : 'Her envelopes are filled') + (r2(c.pool - c.queueTotal - c.next.have) >= 1 ? '. ' + P(r2(c.pool - c.queueTotal - c.next.have)) + ' held for later in ' + esc(c.next.thisName) : '') + '</span></div><div><span>' + (beyond > 0 ? 'Spent beyond what you sent' : 'Sent beyond what was spent') + '</span><b>' + P(Math.abs(beyond)) + '</b></div></div></section>';
 
     // needs attention
     const sav = c.accounts.find((a) => a.id === 'savings'); const goal = Number(S.data.settings.savings_goal) || 100000;
@@ -984,19 +1014,19 @@
     const nav = '<nav class="dnav" aria-label="Dashboard sections"><div class="dnavbrand"><b>April\'s Binder</b><span>FAMILY MONEY</span></div>' + navItems.map((x) => '<button data-act="jump" data-id="' + x[0] + '">' + esc(x[1]) + (x[0] === 'sec-review' && items.length ? '<span class="badge">' + items.length + '</span>' : '') + '</button>').join('') + '</nav>';
     const sp = splitFor(num(S.send.amount) || 0); const planShown = S.send.touched ? S.send.plan : (num(S.send.amount) ? String(sp.plan) : '');
     const sendCard = '<section class="dcard" id="sec-send"><h2>Send money</h2><div class="rsub">Log a send once Remitly shows it as delivered, so the app never counts money that has not arrived. It lands in GoTyme Checking.</div>' +
-      '<div class="sendbox"><div>' + (c.next.ready ? '<div class="rkind">' + esc(c.next.name.toUpperCase()) + ' IS READY</div><div class="rtitle">Nothing more is needed for the plan</div>' : '<div class="rkind">EACH WEEK TO HAVE ' + esc(c.next.name.toUpperCase()) + ' READY</div><div class="rtitle">' + P(c.perSend) + '</div>') +
-      '<div class="rsub">' + esc(c.next.name) + ' needs ' + P(c.next.need) + '. ' + P(c.next.have) + ' is set aside so far, ' + c.next.pct + '% ready. ' + (c.next.ready ? '' : c.sendsLeft + (c.sendsLeft === 1 ? ' weekly send is' : ' weekly sends are') + ' left in ' + esc(c.next.thisName) + ' if you send on this day each week.') + '</div>' +
-      (c.spare < 0 ? '<div class="rsub">' + esc(c.next.thisName) + ' itself is still short by ' + P(-c.spare) + '. That is counted in the weekly figure.</div>' : '') +
+      '<div class="sendbox"><div>' + (c.next.ready ? '<div class="rkind">' + esc(c.next.name.toUpperCase()) + ' IS READY</div><div class="rtitle">Nothing more is needed for the plan</div>' : (c.spare < 0 ? '<div class="rkind">SUGGESTED NEXT SEND</div><div class="rtitle">' + P(c.perSend) + '</div><div class="rsub">' + P(-c.spare) + ' to finish ' + esc(c.next.thisName) + (c.perSend + c.spare >= 1 ? ' and ' + P(r2(c.perSend + c.spare)) + ' toward ' + esc(c.next.name) : '') + '. After that the weekly figure drops.</div>' : '<div class="rkind">EACH WEEK TO HAVE ' + esc(c.next.name.toUpperCase()) + ' READY</div><div class="rtitle">' + P(c.perSend) + '</div>')) +
+      '<div class="rsub">' + esc(c.next.name) + ' needs ' + P(c.next.need) + '. ' + P(c.next.have) + ' is set aside so far, ' + c.next.pct + '% ready. ' + (c.next.ready ? '' : c.sendsLeft + (c.sendsLeft === 1 ? ' weekly send is' : ' weekly sends are') + ' left in ' + esc(c.next.thisName) + ' if you send on this day each week' + (c.sentToday ? ', not counting the one logged today.' : '.')) + '</div>' +
+      (c.unbacked >= 1 ? '<div class="rsub warn">' + P(c.unbacked) + ' of that is to put money back behind envelopes that are already filled. Your next send covers that first.</div>' : '') +
       (sav && sav.balance < goal ? '<div class="rsub">Savings is ' + P(goal - sav.balance) + ' short of the ' + whole(goal) + ' goal. Whatever you send above the weekly figure is marked for the savings jar. Once the jar is full, the rest is marked for Overflow.' + (c.pendingTotal > 0 ? ' ' + P(c.pendingTotal) + ' is waiting for ' + esc(aprilName()) + ' to move it.' : '') + '</div>' : (sav ? '<div class="rsub">The savings goal of ' + whole(goal) + ' is met. Whatever you send above the weekly figure is marked for Overflow.' + (c.pendingTotal > 0 ? ' ' + P(c.pendingTotal) + ' is waiting for ' + esc(aprilName()) + ' to move it.' : '') + '</div>' : '')) + '</div>' +
       '<div class="sendform"><label for="send-amt">Pesos delivered</label><input id="send-amt" type="number" inputmode="decimal" placeholder="0.00" value="' + esc(S.send.amount) + '" data-bind="send.amount"><label for="send-plan">Of that, for the plan</label><input id="send-plan" type="number" inputmode="decimal" placeholder="0.00" value="' + esc(planShown) + '" data-bind="send.plan"><div class="rsub" id="send-sav">' + sendSavText() + '</div><label class="sr" for="send-for">What it is for</label><select id="send-for" data-bind="send.purpose"><option value="">Weekly money</option>' + c.events.filter((e) => e.status === 'approved').map((e) => '<option value="' + e.id + '"' + (S.send.purpose === e.id ? ' selected' : '') + '>Event: ' + esc(e.name) + ', ' + P(e.approved) + '</option>').join('') + '</select><button class="dbtn primary" data-act="log-send"' + (S.busy ? ' disabled' : '') + '>Log this send</button></div></div>' +
       (S.send.err ? '<div class="err" role="alert">' + esc(S.send.err) + '</div>' : '') +
-      '<div class="line top"><span class="rsub">' + (S.confirmReset ? 'This clears every stuffing record so the money can be stuffed again. Spending stays. Are you sure?' : 'Your tools. Reset stuffing lets the money be stuffed again.') + '</span><span class="dacts">' + (S.confirmReset ? '<button class="dbtn primary" data-act="reset-stuff"' + (S.busy ? ' disabled' : '') + '>Yes, reset stuffing</button><button class="dbtn" data-act="reset-cancel">Cancel</button>' : '<button class="dbtn" data-act="reset-ask">Reset stuffing</button>') + '<button class="dbtn" data-act="undo-send"' + (S.busy ? ' disabled' : '') + '>Undo last send</button></span></div></section>';
+      '<div class="line top"><span class="rsub">' + (S.confirmReset ? 'This clears every stuffing record so the money can be stuffed again. Spending stays. Are you sure?' : 'Your tools. Reset stuffing lets the money be stuffed again.') + '</span><span class="dacts">' + (S.confirmReset ? '<button class="dbtn primary" data-act="reset-stuff"' + (S.busy ? ' disabled' : '') + '>Yes, reset stuffing</button><button class="dbtn" data-act="reset-cancel">Cancel</button>' : '<button class="dbtn" data-act="reset-ask">Reset stuffing</button>') + '<button class="dbtn" data-act="undo-send"' + (S.busy ? ' disabled' : '') + '>Undo last send</button></span></div>' + undoSendPanel() + '</section>';
     const fillWeek = S.data.settings.fill_mode === 'week';
     const fillSwitch = '<div class="fillbox"><div class="rsub"><b>How ' + esc(fillNames()) + ' fill.</b> ' + (fillWeek ? 'One week\'s share each Monday, until the month\'s plan is reached.' : 'The whole month at once, as soon as the money is there.') + (S.c.envs.some((v) => v.period === 'week') ? ' ' + esc(S.c.envs.filter((v) => v.period === 'week').map((v) => v.name).join(' and ')) + ' always fills weekly.' : '') + '</div><div class="seg" role="group" aria-label="How the monthly envelopes fill"><button class="' + (fillWeek ? '' : 'on') + '" data-act="fill-mode" data-id="month" aria-pressed="' + !fillWeek + '"' + (S.busy ? ' disabled' : '') + '>Monthly</button><button class="' + (fillWeek ? 'on' : '') + '" data-act="fill-mode" data-id="week" aria-pressed="' + fillWeek + '"' + (S.busy ? ' disabled' : '') + '>Weekly</button></div></div>';
     const pe = S.planEdit;
     const lanes = envOpts.map((v) => { const cap = v.plan + v.moved; const scale = Math.max(cap, v.spent, 1); const within = Math.min(v.spent, cap) / scale * 100; const over = Math.max(0, v.spent - cap) / scale * 100; const per = v.period === 'week' ? 'week' : 'month';
       const edit = pe && pe.id === v.id ? '<div class="sendform"><label for="plan-in">New plan for ' + esc(v.name) + ', each ' + per + '</label><input id="plan-in" type="number" inputmode="decimal" value="' + esc(pe.value) + '" data-bind="planEdit.value"><button class="dbtn primary" data-act="plan-save"' + (S.busy ? ' disabled' : '') + '>Save</button><button class="dbtn" data-act="plan-cancel">Cancel</button></div>' + (pe.err ? '<div class="err" role="alert">' + esc(pe.err) + '</div>' : '') + '<div class="rsub">' + esc(aprilName()) + ' is told. It changes what she can stuff from now on.</div>' : '';
-      return '<div class="lane"><div class="line"><b>' + esc(v.name) + '</b><span><b>' + P(v.spent) + '</b> of ' + whole(cap) + ' this ' + per + '</span></div><div class="bar"><div style="width:' + within.toFixed(1) + '%;background:#0B5D4B"></div><div style="width:' + over.toFixed(1) + '%;background:#D9A441"></div></div><div class="line"><span class="rsub">' + (v.left < 0 ? P(-v.left) + ' over' : P(v.left) + ' in the envelope') + (v.moved ? '. ' + (v.moved > 0 ? P(v.moved) + ' moved in' : P(-v.moved) + ' moved out') : '') + '</span>' + (edit ? '' : '<button class="linkbtn" data-act="plan-edit" data-id="' + v.id + '" aria-label="Change the ' + esc(v.name) + ' plan">Change plan</button>') + '</div>' + edit + '</div>'; }).join('');
+      return '<div class="lane"><div class="line"><b>' + esc(v.name) + '</b><span><b>' + P(v.spent) + '</b> of ' + whole(cap) + ' this ' + per + '</span></div><div class="bar"><div style="width:' + within.toFixed(1) + '%;background:#0B5D4B"></div><div style="width:' + over.toFixed(1) + '%;background:#D9A441"></div></div><div class="line"><span class="rsub">' + (v.left < 0 ? P(-v.left) + ' over' : P(v.left) + ' in the envelope') + (v.moved ? '. ' + (v.moved > 0 ? P(v.moved) + ' moved in' : P(-v.moved) + ' moved out') : '') + (v.id === 'bills' && Math.abs(billsSum - v.plan) >= 1 ? '. The ' + c.bills.length + ' bills on the list add up to ' + P(billsSum) + ', ' + P(Math.abs(billsSum - v.plan)) + (billsSum > v.plan ? ' above' : ' below') + ' this budget. Bills is filled from the list, so ' + P(billsSum) + ' is what gets set aside' : '') + '</span>' + (edit ? '' : '<button class="linkbtn" data-act="plan-edit" data-id="' + v.id + '" aria-label="Change the ' + esc(v.name) + ' plan">Change plan</button>') + '</div>' + edit + '</div>'; }).join('');
 
     // savings
     const pct = sav ? Math.max(0, Math.min(1, sav.balance / goal)) : 0; const earned = sav ? CHARMS.filter((x) => sav.balance >= x[0]).length : 0;
@@ -1185,12 +1215,17 @@
       const r = gapsNow().find((x) => x.a.id === el.dataset.id); if (!r) return;
       run(async () => { await S.api.addRequest({ kind: 'gap', title: r.a.name + ' is ' + gapText(r.d), amount: Math.abs(r.d), payload: { account: r.a.id, counted: r.typed, expected: r.a.balance, d: r.d } }); await refresh(); });
     },
+    'gap-form'(el) { S.gapForm = { id: el.dataset.id, name: '', env: 'everyday', err: '' }; render(); const f = document.getElementById('gap-name'); if (f) f.focus(); },
+    'gap-form-cancel'() { S.gapForm = null; render(); },
     'gap-fix'(el) {
       const r = S.data.requests.find((x) => x.id === el.dataset.id); if (!r) return; const p = r.payload; const amt = r2(Math.abs(p.d)); const name = acctName(p.account);
+      const gf = el.dataset.how === 'expense' ? S.gapForm : null;
+      if (el.dataset.how === 'expense' && (!gf || gf.id !== r.id)) return;
+      if (gf && !String(gf.name || '').trim()) { gf.err = 'Type what it was for.'; render(); return; }
       run(async () => {
         let en, sees;
-        if (el.dataset.how === 'expense') { en = await S.api.addEntry({ kind: 'expense', amount: amt, note: 'Missing expense', envelope: 'everyday', account: p.account, unsure: true }); sees = 'Added a ' + P(amt) + ' expense for the ' + name + ' gap. It needs a name and an envelope.'; }
-        else { en = p.d < 0 ? await S.api.addEntry({ kind: 'writeoff', amount: amt, account: p.account, note: 'Unexplained, written off' }) : await S.api.addEntry({ kind: 'money_in', amount: amt, to_account: p.account, note: 'Unexplained, written off' }); sees = 'Wrote off ' + P(amt) + ' on ' + name + '. It matches the count now.'; }
+        if (el.dataset.how === 'expense') { en = await S.api.addEntry({ kind: 'expense', amount: amt, note: String(gf.name).trim(), envelope: gf.env || 'everyday', account: p.account }); sees = 'Added ' + String(gf.name).trim() + ', ' + P(amt) + ', in ' + envName(gf.env || 'everyday') + ' for the ' + name + ' gap.'; S.gapForm = null; }
+        else { en = p.d < 0 ? await S.api.addEntry({ kind: 'writeoff', amount: amt, account: p.account, note: 'Unexplained, written off' }) : await S.api.addEntry({ kind: 'money_in', amount: amt, to_account: p.account, note: 'Unexplained, adjusted to the count' }); sees = (p.d < 0 ? 'Wrote off ' + P(amt) + ' on ' + name : 'Adjusted ' + name + ' up by ' + P(amt)) + '. It matches the count now.'; }
         await S.api.addLog({ text: sees });
         await S.api.updateRequest(r.id, { status: 'done', answered_by: S.user.id, answered_at: new Date().toISOString() });
         await refresh();
@@ -1208,6 +1243,11 @@
     'log-send'() {
       const v = num(S.send.amount);
       if (v === null || v <= 0) { S.send.err = 'Type the pesos delivered.'; render(); return; }
+      const evPick = S.c.events.find((e) => e.id === S.send.purpose && e.status === 'approved'); const typed = S.send.touched ? num(S.send.plan) : null;
+      if (!evPick && S.send.touched && String(S.send.plan).trim() !== '' && (typed === null || typed < 0 || typed > v)) { S.send.err = 'The part for the plan has to be between ' + P(0) + ' and ' + P(v) + '. Nothing was logged.'; render(); return; }
+      const tn = tzParts(new Date(), S.c.tz); const dupKey = r2(v) + '|' + tn.y + '-' + tn.m + '-' + tn.d + '|' + (S.send.purpose || '');
+      const dup = S.c.live.some((e) => { if (e.kind !== 'send' || r2(Number(e.amount)) !== r2(v)) return false; const x = tzParts(new Date(e.occurred_at), S.c.tz); return x.y === tn.y && x.m === tn.m && x.d === tn.d; });
+      if (dup && S.send.dupOk !== dupKey) { S.send.dupOk = dupKey; S.send.err = 'You already logged a send of ' + P(v) + ' today. If this is a second one, click Log send again. Nothing was logged yet.'; render(); return; }
       S.send.err = '';
       run(async () => {
         const ev = S.c.events.find((e) => e.id === S.send.purpose && e.status === 'approved');
@@ -1234,7 +1274,19 @@
     'reset-ask'() { S.confirmReset = true; render(); },
     'reset-cancel'() { S.confirmReset = false; render(); },
     'reset-stuff'() { run(async () => { const rows = S.c.live.filter((e) => e.kind === 'stuff'); for (const e of rows) await S.api.updateEntry(e.id, { voided: true }); S.confirmReset = false; if (rows.length) await S.api.addLog({ text: 'Stuffing was reset. The money is ready to stuff again.' }); await refresh(); }); },
-    'undo-send'() { run(async () => { const e = S.c.live.find((x) => x.kind === 'send'); if (e) await S.api.updateEntry(e.id, { voided: true }); await refresh(); }); },
+    'undo-send'() { const e = S.c.live.find((x) => x.kind === 'send'); if (!e) { S.send.err = 'There is no send to undo.'; render(); return; } S.undoSend = { id: e.id }; render(); },
+    'undo-send-cancel'() { S.undoSend = null; render(); },
+    'undo-send-go'(el) {
+      const u = undoSendView(); if (!u) { S.undoSend = null; render(); return; } const both = el.dataset.how === 'both';
+      if (u.blocked || (!both && u.moved > 0 && u.onlyNegative)) return;
+      run(async () => {
+        await S.api.updateEntry(u.e.id, { voided: true });
+        if (both) for (const x of u.links) await S.api.updateEntry(x.id, { voided: true });
+        if (u.ev && u.ev.status === 'funded') await S.api.updateEvent(u.ev.id, { status: 'approved' });
+        await S.api.addLog({ text: 'The ' + P(u.e.amount) + ' send logged on ' + when(u.e.occurred_at, S.c.tz) + ' was removed. It was logged by mistake.' + (both && u.moved > 0 ? ' The ' + P(u.moved) + ' move recorded for it was removed too.' : '') + (u.ev ? ' ' + u.ev.name + ' is approved and waiting for its money again.' : '') });
+        S.undoSend = null; await refresh();
+      });
+    },
     tab(el) {
       if (S.tab === 'stuff' && S.stuff && !S.stuff.replay && S.stuff.counted.length) { const to = el.dataset.id; run(async () => { await saveCounted(); await refresh(); S.stuff = null; S.tab = to; S.flash = to === 'home' ? 'Saved what you counted. The rest is waiting for you.' : ''; }); return; }
       if (S.tab === 'stuff') S.stuff = null;
@@ -1268,7 +1320,9 @@
           try { window.localStorage.removeItem('binder-cheer'); } catch (e) {}
           S.scenNote = 'Set up. Last month ended with ' + P(S.c.leftoverTotal) + ' left over. Click See the binder view to see her cards.';
         }
-        if (id === 'over') { await add({ kind: 'money_in', amount: 2000, to_account: 'cash', note: 'Practice money', occurred_at: lastMonth }); await add({ kind: 'expense', amount: 2000, envelope: 'everyday', account: 'cash', note: 'Practice overspend', occurred_at: lastMonth }); await refresh(); S.scenNote = 'Set up. Everyday ended last month ' + P(2000) + ' over. Look under Your attention, then at her Everyday envelope in the binder view.'; }
+        if (id === 'over') { const evp = S.c.envs.find((v) => v.id === 'everyday'); const seed = evp && !evp.everStuffed ? 3000 : 0;
+          if (seed) await add({ kind: 'stuff', amount: seed, envelope: 'everyday', occurred_at: lastMonth });
+          await add({ kind: 'money_in', amount: 2000 + seed, to_account: 'cash', note: 'Practice money', occurred_at: lastMonth }); await add({ kind: 'expense', amount: 2000 + seed + Math.max(0, evp ? evp.left : 0), envelope: 'everyday', account: 'cash', note: 'Practice overspend', occurred_at: lastMonth }); await refresh(); S.scenNote = 'Set up. Everyday ended last month ' + P(2000) + ' over. Look under Your attention, then at her Everyday envelope in the binder view.'; }
         if (id === 'send' || id === 'full') {
           if (id === 'full') { const sav = S.c.accounts.find((a) => a.id === 'savings'); const goal = Number(S.data.settings.savings_goal) || 100000; if (sav && sav.balance < goal) { await add({ kind: 'money_in', amount: r2(goal - sav.balance), to_account: 'savings', note: 'Practice savings' }); await refresh(); } }
           const amt = Math.max(15000, S.c.perSend + 5000); const sp = splitFor(amt); const target = S.c.spare < 0 ? 'your envelopes' : S.c.next.name;
@@ -1395,7 +1449,7 @@
     });
     root.addEventListener('change', (ev) => {
       const el = ev.target; if (!el.dataset) return;
-      if (el.dataset.bind === 'send.purpose') { S.send.purpose = el.value; return; }
+      if (el.dataset.bind === 'send.purpose') { S.send.purpose = el.value; const sv = document.getElementById('send-sav'); if (sv) sv.textContent = sendSavText(); return; }
       if (el.dataset.file === 'remitly') { const f = el.files && el.files[0]; if (f) importRemitly(f); return; }
       if (el.dataset.change === 'month-pick') { S.monthPick = el.value; render(); return; }
       if (el.dataset.change === 'send-purpose') { const sid = el.dataset.id; const val = el.value; run(async () => { await S.api.updateSend(sid, { purpose: val }); await refresh(); }); return; }

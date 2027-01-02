@@ -282,3 +282,4 @@ details.pm{border-top:1px solid var(--line,#E4E7DF);padding:8px 0}details.pm:fir
 .flash.undo{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .huge.smaller{font-size:30px;line-height:1.15}
 @media (max-width:350px){.jarbtn .jar{width:84px;height:105px}.jarbtn>svg{display:none}.jarbtn .script{font-size:24px}.jarbtn .big{font-size:22px}.card.list .row{flex-wrap:wrap}.card.list .row .grow{flex:1 1 60%}.card.list .row .small{overflow-wrap:anywhere}}
+.undobox{margin-top:12px;padding:14px;border:1px solid #D9A441;border-radius:14px;background:#FFF9EC;display:flex;flex-direction:column;gap:8px}.undobox .line{align-items:center;gap:12px}.rsub.warn{color:#8A3B12;font-weight:700}.gapform{margin-top:10px}
