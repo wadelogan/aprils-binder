@@ -463,7 +463,7 @@
     const one = c.queue.length === 1 ? qe[0] : null;
     const head = !started ? 'Time to fill your ' + c.next.thisName + ' envelopes' : (one ? 'Finish filling ' + one.name : 'Finish filling your envelopes');
     const sub = one && started ? 'This brings your ' + one.name + ' envelope up to ' + whole(Math.max(0, one.left) + c.queue[0].total) + '.' : 'Tap to count it into ' + (c.queue.length === 1 ? 'one envelope' : c.queue.length + ' envelopes') + '.';
-    return '<button class="stuffcard" data-act="stuff-start"><img src="' + (BINDER[S.theme] || BINDER[0]) + '" alt=""><span class="stufftext"><span class="small strong">' + esc(head) + '</span><span class="big">' + P(total) + ' ready to stuff</span><span class="small">' + esc(sub) + '</span></span></button>';
+    return '<button class="stuffcard" data-act="stuff-start"><img src="' + (one && started ? (ART[one.id] || ART.bills) : (BINDER[S.theme] || BINDER[0])) + '" alt=""><span class="stufftext"><span class="small strong">' + esc(head) + '</span><span class="big">' + P(total) + ' ready to stuff</span><span class="small">' + esc(sub) + '</span></span></button>';
   }
 
   function stuffScreen() {
