@@ -458,7 +458,12 @@
     const c = S.c;
     if (!c.queue.length) return lastStuffing().length ? '<button class="replaycard" data-act="stuff-replay"><span class="ricon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg></span><span class="rtext"><span class="small strong">Stuff it again, just for fun</span><span class="small">Replay your last stuffing with the notes and the sounds. Nothing changes.</span></span></button>' : '';
     const total = c.queue.reduce((s, q) => s + q.total, 0);
-    return '<button class="stuffcard" data-act="stuff-start"><img src="' + (BINDER[S.theme] || BINDER[0]) + '" alt=""><span class="stufftext"><span class="small strong">New money is here</span><span class="big">' + P(total) + ' ready to stuff</span><span class="small">Tap to count it into ' + (c.queue.length === 1 ? 'one envelope' : c.queue.length + ' envelopes') + '.</span></span></button>';
+    // Say what this stuffing is: a fresh month, or topping up envelopes that already hold some of this month's money.
+    const qe = c.queue.map((q) => c.envs.find((v) => v.id === q.id)); const started = qe.some((v) => v && v.stuffedMonth > 0) || c.envs.some((v) => v.period !== 'event' && v.stuffedMonth > 0);
+    const one = c.queue.length === 1 ? qe[0] : null;
+    const head = !started ? 'Time to fill your ' + c.next.thisName + ' envelopes' : (one ? 'Finish filling ' + one.name : 'Finish filling your envelopes');
+    const sub = one && started ? 'This brings your ' + one.name + ' envelope up to ' + whole(Math.max(0, one.left) + c.queue[0].total) + '.' : 'Tap to count it into ' + (c.queue.length === 1 ? 'one envelope' : c.queue.length + ' envelopes') + '.';
+    return '<button class="stuffcard" data-act="stuff-start"><img src="' + (BINDER[S.theme] || BINDER[0]) + '" alt=""><span class="stufftext"><span class="small strong">' + esc(head) + '</span><span class="big">' + P(total) + ' ready to stuff</span><span class="small">' + esc(sub) + '</span></span></button>';
   }
 
   function stuffScreen() {
@@ -526,8 +531,8 @@
   function homeScreen() {
     const c = S.c; const ev = c.envs.find((v) => v.id === 'everyday');
     const daysLeft = c.next.dim - c.next.day + 1;
-    const guide = ev && ev.period === 'month' && ev.left > 0 && daysLeft >= 7 ? ' That is about ' + whole(Math.floor(ev.left / (daysLeft / 7) / 50) * 50) + ' a week for the rest of ' + c.next.thisName + '.' : '';
-    const undoSave = S.lastSave && c.live.some((e) => e.id === S.lastSave) ? '<button class="textlink center" data-act="void-entry" data-id="' + S.lastSave + '"' + (S.busy ? ' disabled' : '') + '>That was a mistake. Undo it.</button>' : '';
+    const guide = ev && ev.period === 'month' && ev.left > 0 && daysLeft >= 7 && !c.queue.some((q) => q.id === 'everyday') ? ' That is about ' + whole(Math.floor(ev.left / (daysLeft / 7) / 50) * 50) + ' a week for the rest of ' + c.next.thisName + '.' : '';
+    const undoSave = S.lastSave && c.live.some((e) => e.id === S.lastSave) ? '<button class="textlink center" data-act="void-entry" data-id="' + S.lastSave + '"' + (S.busy ? ' disabled' : '') + '>Undo that move</button>' : '';
     const fromAdmin = S.data.log.filter((l) => S.admin && l.by === S.admin.id).slice(0, 4);
     return '<div class="scroll">' +
       '<div class="head"><div><div class="small">' + esc(monthName(c.tz)) + '</div><h1>Hi ' + esc(isAdmin() ? ((S.data.profiles.find((p) => p.role === 'april') || {}).display_name || 'there') : S.me.display_name) + '</h1></div><button class="pill iconpill" data-act="themes" aria-expanded="' + S.showThemes + '" aria-label="Themes" title="Themes"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.8-.9 1.8-1.8 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-1 .8-1.8 1.8-1.8H17a4 4 0 0 0 4-4c0-4.4-4-8-9-8z"/><circle cx="7.5" cy="11.5" r="1.1" fill="currentColor"/><circle cx="10" cy="7.5" r="1.1" fill="currentColor"/><circle cx="14.5" cy="7.5" r="1.1" fill="currentColor"/><circle cx="17" cy="11" r="1.1" fill="currentColor"/></svg></button></div>' +
