@@ -627,7 +627,7 @@
   function cheerCard() {
     const c = S.c; if (!cheerShowing()) return '';
     const from = monthLabel(prevMonthKey(c.monthKey)); const who = isAdmin() ? aprilName() : S.me.display_name;
-    S.cheerAt = S.cheerAt || Date.now(); const fresh = Date.now() - S.cheerAt < 2500;
+    S.cheerAt = S.cheerAt || Date.now(); const fresh = Date.now() - S.cheerAt < 3600;
     const burst = fresh ? '<div class="burst" aria-hidden="true">' + [1, 5, 2, 6, 3, 5, 4, 6, 1, 2, 5, 3].map((b, i) => '<img src="art/cheer-bit-' + b + '.webp" alt="" style="left:' + (6 + (i * 37) % 88) + '%;width:' + (12 + (i * 7) % 12) + 'px;animation-delay:' + ((i * 90) % 500) + 'ms">').join('') + '</div>' : '';
     return '<div class="card cheer" role="status">' + burst + '<img class="cheerribbon" src="art/cheer-ribbon.webp" alt=""><div class="script">Look what you did, ' + esc(who) + '!</div><div class="small">You finished ' + esc(from) + ' with</div><div class="big">' + P(c.leftoverTotal) + ' left over</div>' +
       c.leftovers.map((x) => '<div class="line"><span class="cheerenv"><img src="' + (ART[x.id] || ART.bills) + '" alt="">' + esc(x.name) + '</span><b>' + P(x.amount) + '</b></div>').join('') +
