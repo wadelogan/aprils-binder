@@ -176,9 +176,11 @@
       async signIn(email, password) { const res = await sb.auth.signInWithPassword({ email: email, password: password }); if (res.error) throw new Error(res.error.message); return res.data.user; },
       async signOut() { await sb.auth.signOut(); },
       async loadAll() {
+        // Balances are worked out from every entry ever made, so entries are read in pages until there are no more.
+        const allEntries = async () => { const out = []; for (let from = 0; ; from += 1000) { const rows = must(await sb.from('entries').select('*').order('occurred_at', { ascending: false }).order('id', { ascending: false }).range(from, from + 999)); out.push.apply(out, rows); if (rows.length < 1000) break; } return out; };
         const [profiles, accounts, envelopes, bills, settings, entries, requests, log, events, sends, history, checks] = await Promise.all([
           sb.from('profiles').select('*'), sb.from('accounts').select('*'), sb.from('envelopes').select('*'), sb.from('bills').select('*'),
-          sb.from('settings').select('*'), sb.from('entries').select('*').order('occurred_at', { ascending: false }).limit(1000),
+          sb.from('settings').select('*'), allEntries(),
           sb.from('requests').select('*').order('created_at', { ascending: false }).limit(200),
           sb.from('change_log').select('*').order('at', { ascending: false }).limit(50),
           sb.from('events').select('*').order('created_at', { ascending: false }).limit(100),
@@ -188,7 +190,7 @@
         ]);
         const soft = (res) => (res.error ? [] : res.data);
         const st = {}; must(settings).forEach((r) => { st[r.key] = r.value; });
-        return { profiles: must(profiles), accounts: must(accounts), envelopes: must(envelopes), bills: must(bills), settings: st, entries: must(entries), requests: must(requests), log: must(log), events: must(events), sends: soft(sends), history: soft(history), checks: soft(checks) };
+        return { profiles: must(profiles), accounts: must(accounts), envelopes: must(envelopes), bills: must(bills), settings: st, entries: entries, requests: must(requests), log: must(log), events: must(events), sends: soft(sends), history: soft(history), checks: soft(checks) };
       },
       async addEntry(row) { return must(await sb.from('entries').insert(row).select().single()); },
       async updateEntry(id, patch) { return must(await sb.from('entries').update(patch).eq('id', id).select().single()); },
@@ -294,7 +296,7 @@
     { name: 'Kirby', ground: '#FFF7FA', main: '#FBD0DF', soft: '#FDE7EF', accent: '#FBD0DF', strong: '#EE7FA8', deep: '#9C2B5B', line: '#F3DCE6' },
     { name: 'Matcha Latte', ground: '#FAF9EF', main: '#CFE3B8', soft: '#EEF4E1', accent: '#D5E6BE', strong: '#9CC27A', deep: '#3F6B2A', line: '#E1E8CF' }
   ];
-  const store = { get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { window.localStorage.setItem(k, v); } catch (e) {} } };
+  const store = { get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { window.localStorage.setItem(k, v); return true; } catch (e) { return false; } } };
 
   const adminName = () => (S.admin && S.admin.display_name) || 'your partner';
   const isAdmin = () => !!S.me && S.me.role === 'daddy';
@@ -334,7 +336,8 @@
     try {
       if (!S.api) throw new Error('Failed to fetch');
       data = await S.api.loadAll(); S.offline = false;
-      if (!S.api.practice) store.set('binder-data-' + S.user.id, JSON.stringify(Object.assign({}, data, { history: [], sends: (data.sends || []).slice(0, 40) })));
+      // If the saved copy no longer fits on the device, drop it so an old one is never shown as current.
+      if (!S.api.practice && !store.set('binder-data-' + S.user.id, JSON.stringify(Object.assign({}, data, { history: [], sends: (data.sends || []).slice(0, 40) })))) { try { window.localStorage.removeItem('binder-data-' + S.user.id); } catch (e) {} }
       store.set('binder-last-user', JSON.stringify({ id: S.user.id, email: S.user.email || '' }));
     } catch (e) {
       if (!isNet(e)) throw e;
