@@ -264,3 +264,4 @@ table.sends select.need{border-color:#9A4A14;background:#FFF6E6;color:#5C3A12;fo
 }
 .herostats b+span{font-weight:600}
 @media (min-width:900px){.herostats{grid-template-columns:repeat(3,1fr)}}
+.dhead .sendform{margin-top:8px}.dhead .sendform label{color:#DCE7E2}
