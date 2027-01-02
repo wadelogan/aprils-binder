@@ -214,3 +214,8 @@ table.narrow{min-width:0}
 a.dbtn.alink{display:inline-flex;align-items:center;text-decoration:none}
 
 .binder h1.greet{font-size:26px;line-height:1.15;overflow-wrap:anywhere}
+
+button.card.jarbtn{width:100%;text-align:left;border:0;color:#16264A;font:inherit;cursor:pointer;display:flex;flex-direction:column;gap:10px}
+.jarbtn .jarcard{display:flex;align-items:center;gap:16px}.jarbtn .jartext{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}.jarbtn .script,.jarbtn .big,.jarbtn .small{display:block}
+.bigjar{align-self:center;filter:drop-shadow(0 10px 14px rgba(22,38,74,.16))}.bigjar .jar{width:224px;height:280px}
+.charmpic{flex:none;width:44px;height:44px;object-fit:contain}.charmpic.locked{filter:grayscale(1);opacity:.35}

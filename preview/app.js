@@ -414,7 +414,7 @@
   }
 
   function aprilNav() {
-    const item = (id, label, icon, big) => '<button class="tab' + (S.tab === id ? ' on' : '') + (big ? ' big' : '') + '" data-act="tab" data-id="' + id + '"' + (S.tab === id ? ' aria-current="page"' : '') + '>' + icon + '<span>' + label + '</span></button>';
+    const item = (id, label, icon, big) => '<button class="tab' + (S.tab === id || (id === 'home' && S.tab === 'savings') ? ' on' : '') + (big ? ' big' : '') + '" data-act="tab" data-id="' + id + '"' + (S.tab === id ? ' aria-current="page"' : '') + '>' + icon + '<span>' + label + '</span></button>';
     const ic = (d) => '<svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">' + d + '</svg>';
     return '<nav class="tabs" aria-label="Main">' +
       item('home', 'Binder', ic('<rect x="6" y="3" width="13" height="18" rx="2"/><path d="M4 7h3M4 12h3M4 17h3"/>')) +
@@ -504,7 +504,32 @@
     const next = CHARMS.find((c) => sav.balance < c[0]);
     void notes;
     const charms = '<div class="charms">' + CHARMS.map((c) => '<img src="' + c[1] + '" alt="' + (sav.balance >= c[0] ? 'Earned: ' : 'Not yet: ') + whole(c[0]) + ' charm" class="' + (sav.balance >= c[0] ? '' : 'locked') + '">').join('') + '</div>';
-    return '<div class="card"><div class="jarcard">' + jarArt(pct) + '<div><div class="script">Our savings jar</div><div class="big">' + P(sav.balance) + '</div><div class="small">' + Math.round(pct * 100) + '% of the ' + whole(goal) + ' goal</div></div></div>' + charms + '<div class="small">' + (next ? 'Your next charm: just ' + P(next[0] - sav.balance) + ' until you unlock the ' + next[2] + '.' : 'Every charm is earned. The jar is full.') + '</div></div>';
+    return '<button class="card jarbtn" data-act="tab" data-id="savings" aria-label="Open our savings jar, ' + Math.round(pct * 100) + ' percent full"><span class="jarcard">' + jarArt(pct) + '<span class="jartext"><span class="script">Our savings jar</span><span class="big">' + P(sav.balance) + '</span><span class="small">' + Math.round(pct * 100) + '% of the ' + whole(goal) + ' goal</span></span><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#50608A" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></span>' + charms + '<span class="small">' + (next ? 'Your next charm: just ' + P(next[0] - sav.balance) + ' until you unlock the ' + next[2] + '.' : 'Every charm is earned. The jar is full.') + '</span></button>';
+  }
+
+  // Her savings jar on its own screen: the big jar, every charm, how it is filling, and what has gone in and out.
+  function savingsScreen() {
+    const c = S.c; const sav = c.accounts.find((a) => a.id === 'savings'); if (!sav) return homeScreen();
+    const goal = Number(S.data.settings.savings_goal) || 100000; const pct = Math.max(0, Math.min(1, sav.balance / goal)); const left = r2(Math.max(0, goal - sav.balance));
+    const next = CHARMS.find((x) => sav.balance < x[0]);
+    const moves = c.live.filter((e) => e.to_account === 'savings' || e.from_account === 'savings' || ((e.kind === 'expense' || e.kind === 'writeoff') && e.account === 'savings'));
+    const into = (e) => e.to_account === 'savings';
+    // the pace over the last four weeks, from money she moved in after a send
+    const since = Date.now() - 28 * 86400000; const recent = moves.filter((e) => e.kind === 'transfer' && into(e) && e.meta && e.meta.send_id && new Date(e.occurred_at).getTime() >= since);
+    const first = recent.length ? Math.min.apply(null, recent.map((e) => new Date(e.occurred_at).getTime())) : 0; const weeks = recent.length ? Math.max(1, Math.round((Date.now() - first) / 604800000) + 1) : 0;
+    const pace = weeks && recent.length >= 2 ? recent.reduce((s, e) => s + Number(e.amount), 0) / weeks : 0; const weeksToGo = pace > 0 ? Math.ceil(left / pace) : 0;
+    const fullBy = weeksToGo ? new Date(Date.now() + weeksToGo * 604800000).toLocaleDateString('en-US', { timeZone: c.tz, month: 'long', year: 'numeric' }) : '';
+    const paceLine = left <= 0 ? 'The jar is full. You did it.' : (pace > 0 ? 'At about ' + whole(Math.round(pace / 50) * 50) + ' a week, the jar is full in about ' + weeksToGo + (weeksToGo === 1 ? ' week' : ' weeks') + ', around ' + fullBy + '.' : 'Each time ' + adminName() + ' sends money, part of it is for this jar.');
+    const charmName = (x) => x[2].charAt(0).toUpperCase() + x[2].slice(1) + ' charm';
+    return '<div class="scroll"><button class="pill back" data-act="tab" data-id="home">‹ My binder</button>' +
+      '<h1>Our savings jar</h1>' +
+      '<div class="bigjar">' + jarArt(pct) + '</div>' +
+      '<div class="envhead"><div class="huge">' + P(sav.balance) + '</div><div class="small">' + Math.round(pct * 100) + '% of the ' + whole(goal) + ' goal.' + (left > 0 ? ' ' + P(left) + ' to go.' : '') + '</div></div>' +
+      saveCard() +
+      '<div class="card soft"><div class="small strong">' + (next ? 'Your next charm' : 'Every charm is earned') + '</div><div class="mid">' + (next ? 'Just ' + P(next[0] - sav.balance) + ' until you unlock the ' + next[2] + '.' : 'The jar is full.') + '</div><div class="small">' + esc(paceLine) + '</div></div>' +
+      '<div class="card"><h2>Your charms</h2>' + CHARMS.map((x) => { const got = sav.balance >= x[0]; return '<div class="row"><img class="charmpic' + (got ? '' : ' locked') + '" src="' + x[1] + '" alt=""><div class="grow"><div class="rt">' + charmName(x) + '</div><div class="small">At ' + whole(x[0]) + '</div></div><b class="nowrap' + (got ? ' deep' : '') + '">' + (got ? 'Earned' : P(x[0] - sav.balance) + ' to go') + '</b></div>'; }).join('') + '</div>' +
+      '<div class="card"><h2>In and out of the jar</h2>' + (moves.length ? moves.slice(0, 15).map((e) => '<div class="row"><div class="grow"><div class="rt">' + esc(e.kind === 'transfer' ? (into(e) ? 'Moved in from ' + acctName(e.from_account) : 'Moved out to ' + acctName(e.to_account)) : (into(e) ? (e.note || 'Money in') : (e.note || 'Money out'))) + '</div><div class="small">' + esc(when(e.occurred_at, c.tz)) + '</div></div><b class="nowrap' + (into(e) ? ' deep' : '') + '">' + (into(e) ? '+' : '-') + P(e.amount) + '</b></div>').join('') : '<div class="small">Nothing yet. Your savings moves will show up here.</div>') + '</div>' +
+      '</div>';
   }
 
   // The hello at the top of her binder. The first time she opens the app in each part of the day it is in Bisaya,
@@ -838,7 +863,7 @@
     else if (!S.me) html = shell(notMember());
     else if (isAdmin() && !showAprilView()) html = shell(dashScreen());
     else {
-      const body = S.tab === 'stuff' && S.stuff ? stuffScreen() : S.tab === 'add' ? addScreen() : S.tab === 'activity' ? activityScreen() : S.tab === 'env' ? envScreen() : S.tab === 'ask' ? askScreen() : S.tab === 'check' ? checkScreen() : homeScreen();
+      const body = S.tab === 'stuff' && S.stuff ? stuffScreen() : S.tab === 'add' ? addScreen() : S.tab === 'activity' ? activityScreen() : S.tab === 'env' ? envScreen() : S.tab === 'ask' ? askScreen() : S.tab === 'check' ? checkScreen() : S.tab === 'savings' ? savingsScreen() : homeScreen();
       html = shell(body, aprilNav());
     }
     const sc = root.querySelector('.scroll'); const keep = sc ? sc.scrollTop : 0; const sameTab = root.getAttribute('data-tab') === S.tab;
@@ -1007,7 +1032,7 @@
     'reset-cancel'() { S.confirmReset = false; render(); },
     'reset-stuff'() { run(async () => { const rows = S.c.live.filter((e) => e.kind === 'stuff'); for (const e of rows) await S.api.updateEntry(e.id, { voided: true }); S.confirmReset = false; if (rows.length) await S.api.addLog({ text: 'Stuffing was reset. The money is ready to stuff again.' }); await refresh(); }); },
     'undo-send'() { run(async () => { const e = S.c.live.find((x) => x.kind === 'send'); if (e) await S.api.updateEntry(e.id, { voided: true }); await refresh(); }); },
-    tab(el) { if (el.dataset.id !== 'home') S.lastSave = null; S.tab = el.dataset.id; S.flash = S.tab === 'home' ? S.flash : ''; S.showThemes = false; render(); },
+    tab(el) { if (el.dataset.id !== 'home' && el.dataset.id !== 'savings') S.lastSave = null; S.tab = el.dataset.id; S.flash = S.tab === 'home' ? S.flash : ''; S.showThemes = false; render(); },
     themes() { S.showThemes = !S.showThemes; render(); },
     theme(el) { S.theme = +el.dataset.id; store.set('binder-theme', String(S.theme)); render(); },
     view(el) { S.view = el.dataset.id === 'april' ? 'april' : null; S.tab = 'home'; render(); },
